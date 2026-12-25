@@ -1,0 +1,55 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# systemd-sleep hook: keep suspend working while the MD1 modem is active.
+#
+# In-tree mt6797-spm-sleep refuses deep (mem) suspend while the modem is
+# powered, and the deep modem-on path needs vendor firmware that this project
+# does not ship. When the modem was started in this boot, select s2idle (the
+# verified modem-on suspend path) for this sleep cycle and put the previous
+# choice back afterwards. Without a modem attempt the normal deep path is
+# unchanged, so Wi-Fi-only units keep their existing suspend behavior.
+# usage (from systemd-sleep): gemini-modem-sleep pre|post suspend|hibernate|...
+case "${1:-}" in
+pre)
+	case "${2:-}" in
+	suspend | hibernate | hybrid-sleep) ;;
+	*) exit 0 ;;
+	esac
+	modem=0
+	[ -e /dev/wwan0at0 ] && modem=1
+	[ -e /sys/class/wwan/wwan0 ] && modem=1
+	[ -e /run/gemini/modem-cold-start-tried ] && modem=1
+	if [ -e /run/gemini/modem-status ] &&
+	   grep -qE '^modem=(calibration-registered|at-port-ready|at-port-missing)$' \
+		/run/gemini/modem-status; then
+		modem=1
+	fi
+	[ "$modem" = 1 ] || exit 0
+	control=/sys/power/mem_sleep
+	[ -r "$control" ] && [ -w "$control" ] || exit 0
+	current=$(sed -n 's/.*\[\([^]]*\)\].*/\1/p' "$control")
+	[ -n "$current" ] || exit 0
+	[ "$current" = s2idle ] && exit 0
+	state=/run/gemini/modem-sleep-previous
+	mkdir -p "${state%/*}"
+	if printf '%s\n' s2idle >"$control"; then
+		printf '%s\n' "$current" >"$state"
+		echo "gemini-modem-sleep: modem active, sleep uses s2idle (was $current)" >&2
+	else
+		rm -f "$state"
+		echo "gemini-modem-sleep: could not select s2idle; leaving $current" >&2
+	fi
+	;;
+post)
+	state=/run/gemini/modem-sleep-previous
+	control=/sys/power/mem_sleep
+	if [ -f "$state" ]; then
+		previous=$(cat "$state" 2>/dev/null || true)
+		if [ -n "$previous" ] && [ -w "$control" ]; then
+			printf '%s\n' "$previous" >"$control" 2>/dev/null || true
+		fi
+		rm -f "$state"
+	fi
+	;;
+esac
+exit 0

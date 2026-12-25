@@ -99,6 +99,27 @@ sudo make -C /usr/lib/modules/$(uname -r)/build M=$PWD modules_install
 It stays in `/usr/local/lib/modules` on the card, for this one kernel: after a kernel update, build it again.
 Nothing loads it by itself; use `modprobe`, or name it in a file in `/etc/modules-load.d`.
 
+### Gemini 4G (X25) modem
+
+The release image includes the MT6797 modem driver. On a Gemini 4G (X25), the first start's boot reads
+this unit's own stock `nvdata`, `protect1` and `protect2` partitions read-only, registers the
+calibration in RAM and starts the modem once; nothing needs to be copied from Gemian or uploaded. Wi-Fi-only
+Geminis run the same image with the modem left off.
+
+Configure the APN and connect from a terminal:
+
+```
+sudo gemini modem connect --apn rakuten.jp
+sudo gemini modem connect --apn iijmio.jp --auth 2 --user mio@iij --pass iij
+```
+
+`gemini modem status` shows the profile (password hidden), modem state, `wwan0` address, route and DNS.
+`gemini modem disconnect` disconnects and turns automatic reconnection off; `gemini modem connect` without
+`--apn` reconnects the saved profile. The saved profile is `/etc/gemini/modem.json` (root only, mode
+0600), and the connection is restored at boot when enabled. Voice, SMS, eSIM, CDMA and SIM PIN are not
+supported, and deep modem suspend is not productized: while the modem is active, suspend uses s2idle.
+Fresh-install validation on a Gemini 4G is still in progress.
+
 **The Gemini's own commands** are under one name, `gemini`. `gemini help` lists them, and `gemini help --json`
 gives the same list as data, for scripts and agents. They were renamed once; [MIGRATING.md](MIGRATING.md) has the
 old names.
@@ -197,7 +218,14 @@ Linux ARM's, and opens an issue when one is behind or needs a library that Arch 
 
 ## Build it yourself
 
-All of it needs an arm64 Linux host.
+On an arm64 Linux host, `sudo card/build-packages.sh CACHE OUTPUT` builds every package, in an Arch Linux ARM
+root of its own. On an x86_64 host with rootless Docker and buildx, `card/build-packages-container.sh CACHE
+OUTPUT [PACKAGE...]` builds the same target packages in a privileged builder container: it builds the
+host-tools image with buildx, extracts static `qemu-aarch64` from `multiarch/qemu-user-static`, and
+registers it in the container's own binfmt_misc so the target chroot runs under QEMU user emulation. Pass
+`LOCAL_LINUX_REPO=/path/to/gemini-pda-linux` (default: the sibling checkout) to build `linux-gemini` from
+a local commit that is not on GitHub yet. Emulation is slower than a native arm64 host, especially for the
+kernel package; the environment still produces native aarch64 packages and sources.
 
 1. `sudo card/build-packages.sh CACHE OUTPUT` builds every package, in an Arch Linux ARM root of its own.
    `gemini-boot` gets its boot image from `linux-gemini`, through `image/release/build-image.sh`.

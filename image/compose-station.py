@@ -104,6 +104,17 @@ def main(package, parent, tools, output, public=False):
     for line in ['# CONFIG_DEVMEM is not set', '# CONFIG_I2C_CHARDEV is not set', '# CONFIG_DEBUG_FS is not set',
                  'CONFIG_EXTRA_FIRMWARE=""'] if public else []:
         assert line in config.splitlines(), line
+    # The release kernel carries the MD1 modem driver for Gemini 4G (X25). It
+    # stays inert until the unit's own calibration is registered, so Wi-Fi-only
+    # systems boot the same image with no modem started.
+    if public:
+        config_lines = config.splitlines()
+        for line in ['CONFIG_WWAN=y', 'CONFIG_IPV6=y', 'CONFIG_MTK_MT6797_MD1_COLD_OWNER=y',
+                     'CONFIG_MTK_MT6797_MD1_FS_PROVIDER=y', 'CONFIG_MTK_MT6797_CCCI=y',
+                     'CONFIG_MTK_MT6797_MD1_SUPPORT=12']:
+            assert line in config_lines, line
+        assert any(line.startswith('CONFIG_CMDLINE=') and
+                   'mtk_mt6797_ccci.requested_radio_policy=10' in line for line in config_lines)
     output.mkdir(mode=0o700)
     dtb = output/'board.dtb'
     subprocess.run(['sh', str(HERE/'station-dt.sh'), str(package/'dtbs/mediatek'/DTB), str(dtb)],

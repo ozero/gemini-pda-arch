@@ -60,12 +60,27 @@ if [ ! -e "$root/.ready" ]; then
 fi
 mount --bind "$root" "$root"
 mount -t proc proc "$root/proc"
+# A local linux-gemini checkout for offline/container builds: git insteadOf
+# maps the PKGBUILD's GitHub URL to a bare copy inside the target root.
+if [ -n "${GEMINI_LOCAL_LINUX_REPO:-}" ]; then
+	command -v git >/dev/null 2>&1 || { echo "build-packages: GEMINI_LOCAL_LINUX_REPO needs git" >&2; exit 1; }
+	[ -d "$GEMINI_LOCAL_LINUX_REPO/.git" ] || { echo "build-packages: not a git checkout: $GEMINI_LOCAL_LINUX_REPO" >&2; exit 1; }
+	rm -rf "$root/var/tmp/gemini-pda-linux.git"
+	git clone -q --bare "$GEMINI_LOCAL_LINUX_REPO" "$root/var/tmp/gemini-pda-linux.git"
+	printf '[url "file:///var/tmp/gemini-pda-linux.git"]\n\tinsteadOf = https://github.com/ixoo/gemini-pda-linux.git\n' \
+		>"$root/etc/gitconfig"
+fi
 # Its own few devices: the host's /dev has no business in a build.
 mount -t tmpfs -o mode=0755 tmpfs "$root/dev"
 for node in 'null 3' 'zero 5' 'full 7' 'random 8' 'urandom 9'; do
 	# shellcheck disable=SC2086 # name and minor
 	set -- $node
-	mknod -m 666 "$root/dev/$1" c 1 "$2"
+	# Rootless container user namespaces refuse mknod for device nodes;
+	# bind the host's own /dev entry instead (the builder container is root).
+	if ! mknod -m 666 "$root/dev/$1" c 1 "$2" 2>/dev/null; then
+		: >"$root/dev/$1"
+		mount --bind "/dev/$1" "$root/dev/$1"
+	fi
 done
 ln -s /proc/self/fd "$root/dev/fd"
 mkdir -m 1777 "$root/dev/shm"
@@ -91,7 +106,8 @@ for name in "${list[@]}"; do
 	mkdir -p "$build/src" "$build/out"
 	cp -R "$dir"/. "$build/src/"
 	case $name in
-	gemini-base) cp "$here/image/initramfs/audio-start" "$here/image/initramfs/display-start" "$build/src/" ;;
+	gemini-base) cp "$here/image/initramfs/audio-start" "$here/image/initramfs/display-start" \
+		"$here/image/tools/md1-fs-register.py" "$build/src/" ;;
 	gemini-boot)
 		"$here/image/release/build-image.sh" "$out"/repo/linux-gemini-[0-9]*.pkg.tar.xz "$cache/image" "$out" >"$out/image.log" 2>&1 ||
 			{ tail -20 "$out/image.log" >&2; echo "build-packages: the boot image failed" >&2; exit 1; }

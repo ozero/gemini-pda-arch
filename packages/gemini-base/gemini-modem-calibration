@@ -1,0 +1,115 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Register this unit's own MD1 calibration once per boot.
+#
+# The three stock eMMC partitions (nvdata, protect1, protect2) are only read,
+# as read-only ext4 with noload so nothing is replayed or written. Their md/
+# trees are copied into size-limited tmpfs by md1-fs-register.py and published
+# through /dev/mt6797-md1-fs-provider, which starts the modem once. Registering
+# is attempted at most once per boot; failures leave Wi-Fi and the desktop
+# alone and are only reported in /run/gemini/modem-status and the journal.
+# Calibration contents and digests are never logged.
+set -u
+
+state=/run/gemini
+status=/run/gemini/modem-status
+loader=/usr/lib/gemini/md1-fs-register.py
+provider=/dev/mt6797-md1-fs-provider
+parts=/run/gemini-modem/part
+
+mkdir -p -m 0755 "$state"
+: >"$status"
+log() {
+	printf '%s\n' "$1" >>"$status"
+	echo "gemini-modem-calibration: $1"
+}
+
+part_device() {
+	local name=$1 uevent
+	for uevent in /sys/class/block/mmcblk0p*/uevent; do
+		[ -e "$uevent" ] || continue
+		# PARTNAME is the partition's own name; DEVNAME is its block device.
+		if [ "$(sed -n 's/^PARTNAME=//p' "$uevent")" = "$name" ]; then
+			sed -n 's/^DEVNAME=//p' "$uevent"
+			return 0
+		fi
+	done
+	return 1
+}
+
+if [ ! -e "$provider" ]; then
+	log 'modem=unsupported reason=no-provider'
+	exit 0
+fi
+
+dev_z=$(part_device nvdata) || dev_z=
+dev_x=$(part_device protect1) || dev_x=
+dev_y=$(part_device protect2) || dev_y=
+if [ -z "$dev_z" ] || [ -z "$dev_x" ] || [ -z "$dev_y" ] ||
+   [ ! -b "/dev/$dev_z" ] || [ ! -b "/dev/$dev_x" ] || [ ! -b "/dev/$dev_y" ]; then
+	log 'modem=unsupported reason=missing-partition'
+	exit 0
+fi
+
+mounted=()
+cleanup() {
+	local target
+	for target in "${mounted[@]}"; do
+		umount "$target" 2>/dev/null || true
+	done
+	rm -rf "$parts"
+	rm -f "$state/modem-loader.err"
+}
+trap cleanup EXIT
+
+rm -rf "$parts"
+mkdir -p -m 0700 "$parts/Z" "$parts/X" "$parts/Y"
+mount_one() {
+	local label=$1 dev=/dev/$2 dir=$parts/$3
+	if ! blockdev --setro "$dev"; then
+		log "modem=error reason=setro-failed label=$label"
+		exit 0
+	fi
+	if ! mount -t ext4 -o ro,noload,nosuid,nodev,noexec "$dev" "$dir"; then
+		log "modem=error reason=mount-failed label=$label"
+		exit 0
+	fi
+	mounted+=("$dir")
+	if [ ! -d "$dir/md" ]; then
+		log "modem=unsupported reason=no-md-tree label=$label"
+		exit 0
+	fi
+}
+mount_one Z "$dev_z" Z
+mount_one X "$dev_x" X
+mount_one Y "$dev_y" Y
+
+if [ -e "$state/modem-cold-start-tried" ]; then
+	log 'modem=skipped reason=already-tried-this-boot'
+	exit 0
+fi
+touch "$state/modem-cold-start-tried"
+
+# md1-fs-register.py copies the md/ contents to each drive root, mounts the
+# tmpfs roots under /run/md1-fs (they stay for the driver's open files) and
+# publishes them through the provider. Its output contains tree digests, so
+# stdout is discarded and stderr is kept out of the journal.
+if python3 "$loader" "$parts/Z" "$parts/X" "$parts/Y" \
+	--register --confirm-modem-start --root /run/md1-fs \
+	>/dev/null 2>"$state/modem-loader.err"; then
+	log 'modem=calibration-registered'
+	waited=0
+	while [ ! -e /dev/wwan0at0 ] && [ "$waited" -lt 50 ]; do
+		sleep 0.2
+		waited=$((waited + 1))
+	done
+	if [ -e /dev/wwan0at0 ]; then
+		log 'modem=at-port-ready'
+	else
+		log 'modem=at-port-missing'
+	fi
+else
+	rc=$?
+	log "modem=error reason=loader-failed rc=$rc"
+fi
+exit 0

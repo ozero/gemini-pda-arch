@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Keep the Gemini 4G modem connected from its saved profile
+After=gemini-modem-calibration.service network.target
+ConditionPathExists=/etc/gemini/modem.json
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/gemini/mt6797-modem.py daemon
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

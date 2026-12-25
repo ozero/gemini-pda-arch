@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# gemini-summary: Show the Gemini 4G modem profile, registration and interface status
+# gemini-usage: sudo gemini modem status
+exec python3 /usr/lib/gemini/mt6797-modem.py status "$@"

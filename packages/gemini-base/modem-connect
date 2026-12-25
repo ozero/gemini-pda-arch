@@ -1,0 +1,5 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# gemini-summary: Configure the APN and connect the Gemini 4G modem
+# gemini-usage: sudo gemini modem connect --apn APN [--auth 0|1|2|3] [--user USER] [--pass PASS]
+exec python3 /usr/lib/gemini/mt6797-modem.py connect "$@"
