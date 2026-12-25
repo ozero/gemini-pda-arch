@@ -45,6 +45,9 @@ export PATH="$wrappers:$PATH"
 if [ -d /local/gemini-pda-linux/.git ]; then
 	export GEMINI_LOCAL_LINUX_REPO=/local/gemini-pda-linux
 fi
+if [ -d /prebuilt-linux ]; then
+	export GEMINI_PREBUILT_KERNEL=/prebuilt-linux
+fi
 
 set +e
 /repo/card/build-packages.sh "$cache" "$out" "$@"

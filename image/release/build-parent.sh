@@ -32,7 +32,13 @@ sudo tar -xzpf "$archive" -C root
 sudo cp -L /etc/resolv.conf root/etc/resolv.conf
 sudo cp "$image/backlight-policy.c" "$image/tools/console-unicode-mode.c" root/tmp/
 # apk and gcc need nothing from /proc or /dev here but /dev/null.
-[ -e root/dev/null ] || sudo mknod -m 666 root/dev/null c 1 3
+# Rootless container user namespaces refuse mknod; bind the host's /dev/null then.
+if [ ! -e root/dev/null ]; then
+	if ! sudo mknod -m 666 root/dev/null c 1 3 2>/dev/null; then
+		sudo touch root/dev/null
+		sudo mount --bind /dev/null root/dev/null
+	fi
+fi
 sudo chroot root /bin/sh -euc '
 	apk add -q --no-progress --no-cache busybox-static gcc linux-headers musl-dev wireless-regdb
 	gcc -static -O2 -s -Wall -Wextra -Werror -fno-ident -o /tmp/backlight-policy /tmp/backlight-policy.c

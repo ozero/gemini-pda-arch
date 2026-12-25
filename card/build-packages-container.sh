@@ -9,6 +9,9 @@
 #   PACKAGE   directories under packages/; all of them by default, as in build-packages.sh
 #
 # Environment:
+#   PREBUILT_LINUX     managed cross-built kernel artifact (for example
+#                      ~/artifacts/gemini-pda/linux-7.3.8-gemini-HASH) to package
+#                      as linux-gemini without compiling it under QEMU
 #   LOCAL_LINUX_REPO   local gemini-pda-linux checkout to expose to linux-gemini
 #                      instead of fetching the commit from GitHub (default: ../gemini-pda-linux)
 #   GEMINI_BUILD_IMAGE override the local builder image tag
@@ -57,6 +60,12 @@ mounts=(
 )
 if [ -d "$local_repo/.git" ]; then
 	mounts+=(-v "$local_repo:/local/gemini-pda-linux:ro")
+fi
+if [ -n "${PREBUILT_LINUX:-}" ]; then
+	prebuilt=$(cd "$PREBUILT_LINUX" && pwd -P)
+	[ -f "$prebuilt/Image.gz" ] && [ -d "$prebuilt/modules/lib/modules" ] || {
+		echo "build-packages-container: invalid PREBUILT_LINUX: $prebuilt" >&2; exit 2; }
+	mounts+=(-v "$prebuilt:/prebuilt-linux:ro")
 fi
 
 exec docker run --rm --privileged "${mounts[@]}" \

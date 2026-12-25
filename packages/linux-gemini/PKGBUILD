@@ -3,7 +3,6 @@
 # A Gemini does not need this package: gemini-boot packs its kernel, device tree and modules into
 # the image for the boot partition. So a new one takes a new gemini-boot as well.
 pkgbase=linux-gemini
-pkgname=(linux-gemini linux-gemini-headers)
 pkgver=7.3.8
 pkgrel=5
 pkgdesc='Linux for the Gemini PDA'
@@ -15,15 +14,34 @@ makedepends=('bc' 'cpio' 'gettext' 'git' 'jq' 'libelf' 'openssl' 'pahole' 'perl'
 options=('!debug' '!strip')
 _commit=7c2aa9a1b537f221eabf1b50e19b8a5afc32d7da
 _profile=mt6797-a53-release
-source=("https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz"
-        "git+https://github.com/ixoo/gemini-pda-linux.git#commit=$_commit")
-sha256sums=('92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec'
-            SKIP)
+# Build from a prebuilt artifact (the managed cross build on x86_64) instead
+# of compiling the kernel again. Only the boot-image package is produced in
+# this mode; headers come from a normal build.
+if [ -n "${GEMINI_PREBUILT_KERNEL:-}" ]; then
+    pkgname=(linux-gemini)
+    source=()
+    sha256sums=()
+else
+    pkgname=(linux-gemini linux-gemini-headers)
+    source=("https://cdn.kernel.org/pub/linux/kernel/v${pkgver%%.*}.x/linux-$pkgver.tar.xz"
+            "git+https://github.com/ixoo/gemini-pda-linux.git#commit=$_commit")
+    sha256sums=('92e118f37ec9971bb20f91144cc5907fac4af7899f60109681ce2462e0e22eec'
+                SKIP)
+fi
 
 # A value of the profile, so the patches and the configuration are listed in one place only.
 _manifest() { jq -er --arg p "$_profile" ".config.profiles[\$p]$1" "$srcdir/gemini-pda-linux/kernel/manifest.json"; }
 
 prepare() {
+    if [ -n "${GEMINI_PREBUILT_KERNEL:-}" ]; then
+        local artifact=$GEMINI_PREBUILT_KERNEL
+        [ -f "$artifact/Image.gz" ] || { echo "prebuilt kernel lacks Image.gz" >&2; return 1; }
+        [ -f "$artifact/kernel.config" ] || { echo "prebuilt kernel lacks kernel.config" >&2; return 1; }
+        [ -f "$artifact/dtbs/mediatek/mt6797-gemini-pda-station-m4u.dtb" ] || {
+            echo "prebuilt kernel lacks the station-m4u DTB" >&2; return 1; }
+        [ -d "$artifact/modules/lib/modules" ] || { echo "prebuilt kernel lacks modules" >&2; return 1; }
+        return 0
+    fi
     cd "linux-$pkgver"
     local repo=$srcdir/gemini-pda-linux series patch fragments
     # The manifest and this recipe must name the same Linux.
@@ -47,6 +65,9 @@ prepare() {
 }
 
 build() {
+    if [ -n "${GEMINI_PREBUILT_KERNEL:-}" ]; then
+        return 0
+    fi
     cd "linux-$pkgver"
     # The same build gives the same kernel, whoever makes it.
     export KBUILD_BUILD_USER=gemini-pda KBUILD_BUILD_HOST=devvm KBUILD_BUILD_VERSION=1
@@ -59,6 +80,17 @@ build() {
 
 package_linux-gemini() {
     pkgdesc='Linux for the Gemini PDA, as gemini-boot takes it: a Gemini needs only gemini-boot'
+    if [ -n "${GEMINI_PREBUILT_KERNEL:-}" ]; then
+        local dir=$pkgdir/usr/lib/gemini/linux artifact=$GEMINI_PREBUILT_KERNEL
+        install -d "$dir/modules/lib/modules"
+        cp -a "$artifact/modules/." "$dir/modules/"
+        rm -f "$dir"/modules/lib/modules/*/{build,source}
+        install -Dm644 "$artifact/Image.gz" "$dir/Image.gz"
+        install -Dm644 "$artifact/dtbs/mediatek/mt6797-gemini-pda-station-m4u.dtb" \
+            "$dir/dtbs/mediatek/mt6797-gemini-pda-station-m4u.dtb"
+        install -Dm644 "$artifact/kernel.config" "$dir/kernel.config"
+        return 0
+    fi
     cd "linux-$pkgver"
     # Not in /usr/lib/modules: there the running kernel has the modules of its own image.
     local dir=$pkgdir/usr/lib/gemini/linux

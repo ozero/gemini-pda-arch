@@ -70,6 +70,15 @@ if [ -n "${GEMINI_LOCAL_LINUX_REPO:-}" ]; then
 	printf '[url "file:///var/tmp/gemini-pda-linux.git"]\n\tinsteadOf = https://github.com/ixoo/gemini-pda-linux.git\n' \
 		>"$root/etc/gitconfig"
 fi
+prebuilt_inside=
+if [ -n "${GEMINI_PREBUILT_KERNEL:-}" ]; then
+	[ -d "$GEMINI_PREBUILT_KERNEL" ] || { echo "build-packages: no prebuilt kernel: $GEMINI_PREBUILT_KERNEL" >&2; exit 1; }
+	rm -rf "$root/var/tmp/prebuilt-linux"
+	mkdir -p "$root/var/tmp/prebuilt-linux"
+	cp -a "$GEMINI_PREBUILT_KERNEL/." "$root/var/tmp/prebuilt-linux/"
+	chmod -R a+rX "$root/var/tmp/prebuilt-linux"
+	prebuilt_inside=/var/tmp/prebuilt-linux
+fi
 # Its own few devices: the host's /dev has no business in a build.
 mount -t tmpfs -o mode=0755 tmpfs "$root/dev"
 for node in 'null 3' 'zero 5' 'full 7' 'random 8' 'urandom 9'; do
@@ -126,9 +135,18 @@ for name in "${list[@]}"; do
 	fi
 	chown -R 65534:65534 "$build"
 	echo "build-packages: $name"
-	chroot "$root" /usr/bin/runuser -u nobody -- /usr/bin/env -i PATH=/usr/bin HOME="/var/tmp/build/$name" LANG=C MAKEFLAGS="-j$(nproc)" \
-		PKGDEST="/var/tmp/build/$name/out" SRCPKGDEST="/var/tmp/build/$name/out" \
-		sh -c "cd /var/tmp/build/$name/src && makepkg --nodeps --noprogressbar && makepkg --allsource --nodeps --noprogressbar" \
+	chroot_env=(PATH=/usr/bin HOME="/var/tmp/build/$name" LANG=C MAKEFLAGS="-j$(nproc)"
+		PKGDEST="/var/tmp/build/$name/out" SRCPKGDEST="/var/tmp/build/$name/out")
+	if [ -n "$prebuilt_inside" ]; then
+		chroot_env+=(GEMINI_PREBUILT_KERNEL="$prebuilt_inside")
+	fi
+	if [ "$name" = linux-gemini ] && [ -n "$prebuilt_inside" ]; then
+		makepkg_cmd='makepkg --nodeps --noprogressbar'
+	else
+		makepkg_cmd='makepkg --nodeps --noprogressbar && makepkg --allsource --nodeps --noprogressbar'
+	fi
+	chroot "$root" /usr/bin/runuser -u nobody -- /usr/bin/env -i "${chroot_env[@]}" \
+		sh -c "cd /var/tmp/build/$name/src && $makepkg_cmd" \
 		>"$out/$name.log" 2>&1 || { tail -30 "$out/$name.log" >&2; echo "build-packages: $name failed" >&2; exit 1; }
 	for file in "$build"/out/*; do
 		case $file in
@@ -147,5 +165,5 @@ mount --bind "$out/repo" "$root/var/tmp/repo"
 rm -f "$out"/repo/gemini.* "$out"/repo/*.sig
 in_root sh -c 'cd /var/tmp/repo && repo-add -q gemini.db.tar.gz *.pkg.tar.*' >>"$log" 2>&1 || { tail -5 "$log" >&2; exit 1; }
 for kind in db files; do mv "$out/repo/gemini.$kind.tar.gz" "$out/repo/gemini.$kind.tmp"; rm -f "$out/repo/gemini.$kind"; mv "$out/repo/gemini.$kind.tmp" "$out/repo/gemini.$kind"; done
-(cd "$out" && sha256sum repo/* sources/* >SHA256SUMS)
+(cd "$out" && find repo sources -maxdepth 1 -type f -print0 | sort -z | xargs -0 sha256sum >SHA256SUMS)
 cat "$out/SHA256SUMS"
