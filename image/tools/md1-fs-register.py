@@ -7,8 +7,10 @@ the md/ trees from the nvdata (Z), protect1 (X) and protect2 (Y) partitions.
 This tool never opens, mounts or writes a block device or a real partition.
 
 With --register --confirm-modem-start it mounts three separate size-limited
-tmpfs filesystems, copies only the md/ subtrees into them, and publishes them
-through MT6797_MD1_FS_REGISTER_RAM_ROOTS on /dev/mt6797-md1-fs-provider.
+tmpfs filesystems, copies the contents of each md/ subtree into the root of
+its drive (so md/NVRAM/... becomes Z:/NVRAM/..., matching the modem's view),
+and publishes them through MT6797_MD1_FS_REGISTER_RAM_ROOTS on
+/dev/mt6797-md1-fs-provider.
 Registration triggers the cold modem owner: one attempt per boot, and a failed
 start latches until a reboot. Without --register it only checks and hashes the
 copies (dry run).
@@ -111,7 +113,9 @@ def validate_source(label: str, source: Path) -> tuple[list[tuple[str, Path, int
     entries: list[tuple[str, Path, int, str]] = []
     total_bytes = 0
     total_inodes = 0
-    stack = [("md", md)]
+    # The modem sees the contents of md/ at each drive root (for example
+    # Z:/NVRAM/NVD_IMEI/MP0B_001), not below an extra md/ directory.
+    stack = [("", md)]
     while stack:
         rel_dir, directory = stack.pop()
         total_inodes += 1
@@ -123,7 +127,7 @@ def validate_source(label: str, source: Path) -> tuple[list[tuple[str, Path, int
         for child in children:
             if child.name in {".", ".."} or "/" in child.name:
                 raise LoaderError(f"{label}: unsafe entry name: {child.name!r}")
-            rel = f"{rel_dir}/{child.name}"
+            rel = f"{rel_dir}/{child.name}" if rel_dir else child.name
             try:
                 info = child.stat(follow_symlinks=False)
             except OSError as error:
