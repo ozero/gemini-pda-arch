@@ -9,7 +9,9 @@ Documentation=https://github.com/ixoo/gemini-pda-mainline/tree/main/experiments/
 
 [Service]
 ExecStartPre=/usr/bin/modprobe gnss-mt6797
-ExecStart=/usr/bin/gnss-mt6797d
+# GNSS_ASSIST=on there downloads GPS orbits at start, for a faster first fix.
+EnvironmentFile=-/etc/conf.d/gnss-mt6797
+ExecStart=/usr/bin/gnss-mt6797d --assist=${GNSS_ASSIST}
 # Hand the pty to gpsd through its control socket, which gpsd.socket provides and which starts
 # gpsd on demand. Without that socket, gpsd is left alone.
 ExecStartPost=-/bin/sh -c 'i=0; while [ ! -e /run/gnss-mt6797/nmea ] && [ $$i -lt 50 ]; do sleep 0.2; i=$$((i + 1)); done; [ -S /run/gpsd.sock ] && /usr/bin/gpsdctl add /run/gnss-mt6797/nmea'

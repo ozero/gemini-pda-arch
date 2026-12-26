@@ -7,7 +7,7 @@
 # The GPS stays off until switched on from Noctalia's GPS tile or indicator (the
 # gemini/gnss plugin), which a polkit rule allows for the active local session only.
 pkgname=gnss-mt6797d
-pkgver=3
+pkgver=4
 pkgrel=1
 pkgdesc='Gemini PDA GNSS: runs the MT6797 GNSS DSP and publishes NMEA for gpsd'
 arch=('any')
@@ -15,14 +15,15 @@ url='https://github.com/ixoo/gemini-pda-arch'
 license=('MIT')
 # GeoClue's demo agent, which umbriel.toml starts, needs libnotify; GeoClue lists it as optional.
 depends=('python' 'kmod' 'gpsd' 'geoclue' 'libnotify' 'polkit')
-backup=('etc/geoclue/conf.d/90-gnss-mt6797.conf')
-source=(gnss-mt6797d gnss-mt6797.service geoclue-gnss-mt6797.conf gnss-mt6797.rules
+backup=('etc/geoclue/conf.d/90-gnss-mt6797.conf' 'etc/conf.d/gnss-mt6797')
+source=(gnss-mt6797d gnss-mt6797.service gnss-mt6797.conf geoclue-gnss-mt6797.conf gnss-mt6797.rules
         noctalia-plugin.toml noctalia-shortcut.luau noctalia-indicator.luau)
-sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
+sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP)
 
 package() {
     install -Dm755 gnss-mt6797d "$pkgdir/usr/bin/gnss-mt6797d"
     install -Dm644 gnss-mt6797.service "$pkgdir/usr/lib/systemd/system/gnss-mt6797.service"
+    install -Dm644 gnss-mt6797.conf "$pkgdir/etc/conf.d/gnss-mt6797"
     install -Dm644 geoclue-gnss-mt6797.conf "$pkgdir/etc/geoclue/conf.d/90-gnss-mt6797.conf"
     install -Dm644 gnss-mt6797.rules "$pkgdir/usr/share/polkit-1/rules.d/50-gnss-mt6797.rules"
     # The Noctalia plugin gemini/gnss; makepkg finds local sources only beside this file.

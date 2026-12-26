@@ -165,5 +165,28 @@ def first_fix(navigator):
 cold, warm = first_fix(d.Navigator()), first_fix(d.Navigator(kept))
 check("kept orbits give an earlier first fix", cold and warm and warm < cold,
       "at read %s with them, %s without" % (warm, cold))
+
+
+def rinex(orbits):
+    """The orbits as a RINEX 3 navigation file, as BKG writes it."""
+    def f(v):
+        return ("%.12e" % v).rjust(19)
+    out = ["     3.05           N: GNSS NAV DATA    M: MIXED            RINEX VERSION / TYPE",
+           "                                                            END OF HEADER"]
+    for sv, e in sorted(orbits.items()):
+        t = time.gmtime(d.GPS_EPOCH + e["week"] * 604800 + e["toc"])
+        out.append("G%02d %04d %02d %02d %02d %02d %02d" % (sv, t.tm_year, t.tm_mon, t.tm_mday, t.tm_hour,
+                                                            t.tm_min, t.tm_sec) + f(e["af0"]) + f(e["af1"]) + f(e["af2"]))
+        rows = [(e["iode2"], e["crs"], e["dn"], e["m0"]), (e["cuc"], e["e"], e["cus"], e["sa"]),
+                (e["toe"], e["cic"], e["om0"], e["cis"]), (e["i0"], e["crc"], e["w"], e["omd"]),
+                (e["idot"], 1, e["week"], 0), (2, 0, e["tgd"], e["iodc"]), (0,)]
+        out += ["    " + "".join(f(v) for v in row) for row in rows]
+    return "\n".join(out) + "\n"
+
+
+back = d.rinex_orbits(rinex(kept), start)
+check("RINEX orbits read back as decoded", back.keys() == kept.keys() and all(
+    abs(back[sv][k] - kept[sv][k]) <= 1e-11 * max(1.0, abs(kept[sv][k])) for sv in kept for k in kept[sv]),
+    "%d satellites" % len(back))
 os.unlink(link + ".orbits")
 sys.exit(1 if failed else 0)
