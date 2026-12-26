@@ -8,8 +8,12 @@ solves a GPS position, and writes NMEA to a pty that gpsd or any NMEA reader can
 open, and to a Unix socket GeoClue's NMEA source connects to. Written from this project's protocol notes (docs/hardware/gemini-gnss-driver.md);
 it contains no vendor code.
 
-usage: gnss-mt6797d [--device DEV] [--link PATH] [--socket PATH] [--record FILE]
+usage: gnss-mt6797d [--device DEV] [--link PATH] [--socket PATH] [--record FILE] [--orbits FILE]
        gnss-mt6797d --replay FILE      decode a recorded session, NMEA to stdout
+
+The GPS orbits it decodes are kept in the orbits file and used again by a start within two
+hours of them, so a restart needs only four satellites in view, not their orbits too. Orbits
+are the satellites' own broadcast and say nothing about this device. --orbits "" keeps none.
 
 Opening the device starts the receiver, which is a radio action. The record file
 and the NMEA hold position: keep them private.
@@ -17,6 +21,7 @@ and the NMEA hold position: keep them private.
 
 import argparse
 import grp
+import json
 import math
 import os
 import pty
@@ -100,6 +105,7 @@ SETTING_FIRST = bytes.fromhex("10001000")
 FIRST_MILLIS = 1011
 GPS_EPOCH = 315964800                     # 1980-01-06 in Unix time
 LEAP = 18                                 # GPS - UTC, seconds
+ORBIT_AGE = 7200                          # an ephemeris is fitted for 2 h either side of its toe
 
 
 def search_list():
@@ -318,13 +324,40 @@ def position(meas, x0):
     return x, res, (pdop, hdop, vdop)
 
 
+def gps_seconds(unix):
+    return unix - GPS_EPOCH + LEAP
+
+
+def fresh(e, now):
+    """Whether ephemeris e can be used at Unix time now."""
+    return abs(gps_seconds(now) - (e["week"] * 604800 + e["toe"])) < ORBIT_AGE
+
+
+def load_orbits(path, now):
+    """The fresh ephemerides kept in path, by satellite; none when it is missing or unreadable."""
+    try:
+        with open(path) as f:
+            kept = json.load(f)
+        return {int(sv): e for sv, e in kept.items() if fresh(e, now)}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return {}
+
+
+def save_orbits(path, ephemerides):
+    tmp = path + ".new"
+    with open(tmp, "w") as f:
+        json.dump({str(sv): e for sv, e in ephemerides.items()}, f)
+    os.replace(tmp, path)
+
+
 class Navigator:
     """Turns DSP frames into fixes: keeps subframes and ephemerides, groups each second's
     measurements between 0xFE28 and 0xFE2C, and solves when four GPS satellites have orbits."""
 
-    def __init__(self):
+    def __init__(self, ephemerides=None):
         self.subframes = {}
-        self.ephemerides = {}
+        self.ephemerides = dict(ephemerides or {})
+        self.new_orbits = False
         self.epoch = None
         self.x = [0.0, 0.0, 0.0, 0.0]
         self.have_position = False
@@ -339,8 +372,9 @@ class Navigator:
                 s = self.subframes[sv]
                 if len(s) == 3:
                     e = ephemeris(s[1], s[2], s[3])
-                    if e:
+                    if e and e != self.ephemerides.get(sv):
                         self.ephemerides[sv] = e
+                        self.new_orbits = True
         elif ident == 0xFE28:
             self.epoch = []
         elif ident == 0xFE29 and self.epoch is not None:
@@ -393,10 +427,11 @@ class Navigator:
         if rms > 50 or not -1000 < h < 10000:
             return report
         self.x, self.have_position = x, True
-        week = next(iter(self.ephemerides.values()))["week"]
+        # The week from an orbit of the satellites used, across a week's end too.
+        e = self.ephemerides[meas[0][0]]
         tow = rx - x[3] / C
         report["fix"] = dict(lat=lat, lon=lon, h=h, used=[m[0] for m in meas], dop=dop, rms=rms,
-                             unix=GPS_EPOCH + week * 604800 + tow - LEAP)
+                             unix=GPS_EPOCH + e["week"] * 604800 + e["toe"] + wrap(tow - e["toe"]) - LEAP)
         return report
 
 
@@ -564,7 +599,7 @@ def write_all(fd, data):
         data = data[n:]
 
 
-def run(device, link, socket_path, record_path):
+def run(device, link, socket_path, record_path, orbits_path):
     stopping = []
     signal.signal(signal.SIGTERM, lambda *_: stopping.append(1))
     signal.signal(signal.SIGINT, lambda *_: stopping.append(1))
@@ -577,7 +612,9 @@ def run(device, link, socket_path, record_path):
     listeners = Listeners(socket_path)
     fd = os.open(device, os.O_RDWR)          # boots the DSP, or fails
     print("device open, DSP booted; NMEA at %s" % link, flush=True)
-    deframer, navigator = Deframer(), Navigator()
+    kept = load_orbits(orbits_path, time.time()) if orbits_path else {}
+    print("%d orbits kept from the last run" % len(kept), flush=True)
+    deframer, navigator = Deframer(), Navigator(kept)
     poller = select.poll()
     poller.register(fd, select.POLLIN)
     poller.register(listeners.server.fileno(), select.POLLIN)
@@ -608,9 +645,16 @@ def run(device, link, socket_path, record_path):
                 for ident, payload in deframer.feed(data):
                     last_frame = time.monotonic()
                     report = navigator.handle(ident, payload)
+                    if navigator.new_orbits and orbits_path:
+                        navigator.new_orbits = False
+                        try:
+                            save_orbits(orbits_path, navigator.ephemerides)
+                        except OSError as error:
+                            print("orbits not kept: %s" % error, flush=True)
+                            orbits_path = None
                     if report:
                         if report["fix"] and not fixes:
-                            print("first fix", flush=True)
+                            print("first fix after %.0f s" % (time.monotonic() - start), flush=True)
                         fixes += report["fix"] is not None
                         text = nmea(report, navigator, time.time()).encode()
                         try:
@@ -642,11 +686,12 @@ def main():
     parser.add_argument("--link", default="/run/gnss-mt6797/nmea")
     parser.add_argument("--socket", default="/run/gnss-mt6797/nmea.sock")
     parser.add_argument("--record")
+    parser.add_argument("--orbits", default="/var/lib/gnss-mt6797/orbits.json")
     parser.add_argument("--replay")
     args = parser.parse_args()
     if args.replay:
         return replay(args.replay)
-    return run(args.device, args.link, args.socket, args.record)
+    return run(args.device, args.link, args.socket, args.record, args.orbits)
 
 
 if __name__ == "__main__":

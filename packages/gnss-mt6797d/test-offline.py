@@ -86,7 +86,8 @@ tty.setraw(dev)
 tty.setraw(fake)
 link = os.path.join(os.environ.get("TMPDIR", "/tmp"), "gnss-test-nmea-%d" % os.getpid())
 proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "gnss-mt6797d"), "--device", os.ttyname(dev),
-                         "--link", link, "--socket", link + ".sock"], stdout=subprocess.PIPE, text=True,
+                         "--link", link, "--socket", link + ".sock", "--orbits", link + ".orbits"],
+                        stdout=subprocess.PIPE, text=True,
                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
 for _ in range(50):
     if os.path.islink(link):
@@ -145,4 +146,24 @@ check("checksums of every sentence", all(
     "%02X" % eval("0" + "".join("^%d" % ord(c) for c in l[1:l.index("*")])) == l[l.index("*") + 1:l.index("*") + 3]
     for l in text.splitlines() if l.startswith("$") and "*" in l))
 check("daemon exited 0 and removed its link and socket", proc.returncode == 0 and not os.path.lexists(link) and not os.path.lexists(link + ".sock"), out.strip().splitlines()[-1:])
+start = float(next(open(sys.argv[2])).split()[0])
+kept = d.load_orbits(link + ".orbits", start)
+check("orbits kept for the next run", len(kept) >= 4 and not d.load_orbits(link + ".orbits", start + 3 * 3600),
+      "%d fresh at the capture's start, none 3 h later" % len(kept))
+
+
+def first_fix(navigator):
+    deframer = d.Deframer()
+    for n, (_, b) in enumerate(lines(sys.argv[2], "R")):
+        for ident, payload in deframer.feed(b):
+            report = navigator.handle(ident, payload)
+            if report and report["fix"]:
+                return n
+    return None
+
+
+cold, warm = first_fix(d.Navigator()), first_fix(d.Navigator(kept))
+check("kept orbits give an earlier first fix", cold and warm and warm < cold,
+      "at read %s with them, %s without" % (warm, cold))
+os.unlink(link + ".orbits")
 sys.exit(1 if failed else 0)
