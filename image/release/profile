@@ -5,10 +5,19 @@ cat <<'TEXT'
 This is the boot image's shell. Nothing on the Gemini was changed.
   poweroff            switches the Gemini off
   opencard            opens the card's system in /card, to look at or repair it
+  incard COMMAND      runs a command in the card's system; without one, a shell
   cat /run/station/status   shows how far the start got
 TEXT
 opencard() {
 	dev=$(grep -lx PARTNAME=gemini-arch /sys/class/block/*/uevent | grep -v mmcblk0 | head -n 1)
 	dev=${dev%/uevent}
 	[ -n "$dev" ] && mount -t ext4 "/dev/${dev##*/}" /card && echo 'The card is open in /card.'
+}
+incard() {
+	grep -q ' /card ' /proc/mounts || opencard || return 1
+	for fs in dev proc sys; do
+		grep -q " /card/$fs " /proc/mounts || mount -o bind "/$fs" "/card/$fs" || return 1
+	done
+	[ "$#" -gt 0 ] || set -- /bin/bash
+	chroot /card /usr/bin/env PATH=/usr/bin HOME=/root TERM="$TERM" "$@"
 }

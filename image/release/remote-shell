@@ -1,0 +1,39 @@
+#!/bin/busybox sh
+# SPDX-License-Identifier: MIT
+# shellcheck shell=dash
+# The rescue shell of the screen, on the left USB-C port as well; init respawns it. It runs only
+# when the image stays in its own shell, never with the card's system. Like the shell on the
+# screen it asks for no password: whoever holds the Gemini and its cable has both.
+#   a computer's USB cable   nc 10.15.19.82 23
+#   a serial cable           921600 baud, on ttyS0
+# The port carries one of them at a time. It is USB's until no computer has answered for 30 s;
+# then it is the serial line's until the next start.
+export PATH=/bin
+bb=/bin/busybox
+mux=/sys/module/kernel/parameters/mt6797_uart_mux
+status() { $bb echo "remote-shell=$*" >>/run/station/status; }
+computer() { $bb grep -qx configured /sys/class/udc/*/state 2>/dev/null; }
+
+if [ "$($bb cat "$mux" 2>/dev/null)" != Y ]; then
+    waited=0
+    until computer || [ "$waited" -ge 30 ]; do
+        $bb sleep 1
+        waited=$((waited + 1))
+    done
+    if computer; then
+        $bb ip link set usb0 up
+        $bb ip address replace 10.15.19.82/24 dev usb0
+        status usb
+        $bb nc -lk -s 10.15.19.82 -p 23 -e /bin/sh -l &
+        listener=$!
+        while computer && $bb kill -0 "$listener" 2>/dev/null; do $bb sleep 2; done
+        $bb kill "$listener" 2>/dev/null
+        exit 0
+    fi
+    # An older kernel has no such switch: keep waiting for a computer.
+    echo 1 2>/dev/null >"$mux" || { status no-serial-switch; exit 0; }
+    status serial
+fi
+$bb stty -F /dev/ttyS0 921600 sane
+# A session of its own, so that the line is its terminal and Ctrl+C works.
+exec $bb setsid $bb sh -c 'exec /bin/sh -l </dev/ttyS0 >/dev/ttyS0 2>&1'

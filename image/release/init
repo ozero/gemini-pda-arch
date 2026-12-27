@@ -3,7 +3,8 @@
 # shellcheck shell=dash
 # The public boot image's init. It starts the system on the microSD card and never writes to
 # the Gemini's own storage, which it sets read-only before anything else. With no card, or
-# with a key held, it stays in a small shell on the screen. Nothing here uses the network.
+# with a key held, it stays in a small shell on the screen, and on the left USB-C port
+# (remote-shell). A start of the card's system uses no network.
 #
 # Two files on the card change what it loads, for a Gemini that does not get through a start:
 #   /etc/gemini/no-cpufreq  no CPU frequency scaling, and no A72s either

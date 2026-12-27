@@ -1,5 +1,7 @@
 tty1::respawn:/bin/console-shell
+::respawn:/bin/remote-shell
 ::respawn:/bin/backlight-policy
 ::ctrlaltdel:/bin/busybox true
 ::shutdown:/bin/busybox sync
+::shutdown:/bin/busybox umount /card/sys /card/proc /card/dev
 ::shutdown:/bin/busybox umount /card
