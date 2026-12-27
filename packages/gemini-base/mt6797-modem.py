@@ -29,7 +29,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from dataclasses import dataclass
 from pathlib import Path
+
+from modem_carriers import Carriers
 
 AT_PORT = "/dev/wwan0at0"
 IFNAME = "wwan0"
@@ -48,6 +51,18 @@ class ATError(ModemError):
     pass
 
 
+class NoSim(ModemError):
+    pass
+
+
+class SimLocked(ModemError):
+    pass
+
+
+class NoRegistration(ModemError):
+    pass
+
+
 class InterruptedError_(ModemError):
     pass
 
@@ -62,25 +77,28 @@ def sleep_check(seconds: float, stop_check=None) -> None:
 
 def wait_sim_ready(at: WwanAT, timeout: float = 15.0, stop_check=None) -> None:
     deadline = time.monotonic() + timeout
-    last_text = ""
+    absent_since = None
     while time.monotonic() < deadline:
         if stop_check is not None and stop_check():
             raise InterruptedError_("interrupted")
         ok, text = at.command("AT+CPIN?", 5)
-        last_text = text.strip()
         if ok and "+CPIN: READY" in text:
             # Give MD1 a brief settle window for +EIND: 1 (SIM EF init) before
             # triggering PS attach with AT+EGTYPE=4.
             sleep_check(2.0, stop_check)
             return
-        if "+CPIN:" in text and "READY" not in text:
-            m = re.search(r"\+CPIN:\s*([^\r\n]+)", text)
-            state = m.group(1).strip() if m else "LOCKED"
-            raise ModemError(f"SIM is not ready ({state}); SIM PIN/PUK unlock is not supported")
+        if m := re.search(r"\+CPIN:\s*([A-Z0-9 -]+)", text):
+            raise SimLocked(f"SIM is not ready ({m.group(1).strip()}); PIN/PUK unlock is not supported")
         if "SIM not inserted" in text:
-            raise ModemError("no SIM card detected")
+            # A SIM that is only starting can say this at first.
+            if absent_since is None:
+                absent_since = time.monotonic()
+            elif time.monotonic() - absent_since >= 5.0:
+                raise NoSim("no SIM card detected")
+        else:
+            absent_since = None
         sleep_check(1.0, stop_check)
-    raise ATError(f"SIM did not become READY within {timeout:.0f}s ({last_text[-120:]})")
+    raise ATError(f"SIM did not become READY within {timeout:.0f}s")
 
 
 class WwanAT:
@@ -105,7 +123,10 @@ class WwanAT:
             except OSError:
                 break
 
+    # Errors name the command only, never its arguments or the whole answer: those hold the
+    # login and the SIM's numbers, and errors go to the journal.
     def command(self, cmd: str, timeout: float = 5.0) -> tuple[bool, str]:
+        name = cmd.split("=")[0]
         self.drain()
         os.write(self.fd, (cmd + "\r").encode("ascii"))
         buf = b""
@@ -116,7 +137,7 @@ class WwanAT:
             if readable:
                 chunk = os.read(self.fd, 4096)
                 if not chunk:
-                    raise ATError(f"{cmd}: AT port closed")
+                    raise ATError(f"{name}: AT port closed")
                 buf += chunk
             text = buf.decode("utf-8", "replace")
             lines = [line.strip() for line in re.split(r"[\r\n]+", text) if line.strip()]
@@ -125,12 +146,14 @@ class WwanAT:
                     return True, text
                 if line == "ERROR" or line.startswith(("+CME ERROR:", "+CMS ERROR:")):
                     return False, text
-        raise ATError(f"{cmd}: timeout after {timeout:.0f}s (response {text[-200:]!r})")
+        raise ATError(f"{name}: timeout after {timeout:.0f}s")
 
     def require(self, cmd: str, timeout: float = 5.0) -> str:
         ok, text = self.command(cmd, timeout)
         if not ok:
-            raise ATError(f"{cmd}: modem rejected command: {text.strip()[-300:]}")
+            m = re.search(r"\+CM[ES] ERROR:[^\r\n]*", text)
+            reason = re.sub(r"\d{6,}", "#", m.group(0)) if m else "ERROR"
+            raise ATError(f"{cmd.split('=')[0]}: rejected ({reason})")
         return text
 
 
@@ -284,77 +307,137 @@ def at_open(path: str = AT_PORT) -> WwanAT | None:
         return None
 
 
-def connect_modem(profile: dict, timeout: float, erat: str,
-                  progress=print, stop_check=None) -> dict:
-    for value, label in ((profile["apn"], "apn"), (profile.get("user", ""), "user"),
-                         (profile.get("password", ""), "password")):
-        check_at_string(label, value)
-    auth = int(profile.get("auth", 0))
+# GSM 7-bit default alphabet (3GPP TS 23.038), one character for each code.
+GSM7 = ("@£$¥èéùìòÇ\nØø\rÅåΔ_ΦΓΛΩΠΨΣΘΞ\x1bÆæßÉ !\"#¤%&'()*+,-./0123456789:;<=>?"
+        "¡ABCDEFGHIJKLMNOPQRSTUVWXYZÄÖÑÜ§¿abcdefghijklmnopqrstuvwxyzäöñüà")
+EF_ICCID, EF_SPN, EF_GID1, EF_AD = 12258, 28486, 28478, 28589
+
+
+@dataclass(repr=False)
+class Sim:
+    """What a SIM says about itself. Only the operator code and the name may be shown."""
+    iccid: str  # the card's number, as the hexadecimal digits of its file
+    plmn: str
+    spn: str
+    gid1: str
+
+
+def read_ef(at: WwanAT, file: int, length: int) -> str:
+    ok, text = at.command(f"AT+CRSM=176,{file},0,0,{length}", 5)
+    m = re.search(r'\+CRSM:\s*144\s*,\s*\d+\s*,\s*"?([0-9A-Fa-f]*)"?', text) if ok else None
+    return m.group(1).upper() if m else ""
+
+
+def decode_spn(value: str) -> str:
+    """The operator name on the SIM, or nothing when it is in a rare or broken coding."""
+    try:
+        data = bytes.fromhex(value)[1:]
+        if data[:1] == b"\x80":
+            text = data[1:]
+            while text[-2:] == b"\xff\xff" or len(text) % 2:
+                text = text[:-2] if len(text) % 2 == 0 else text[:-1]
+            name = text.decode("utf-16-be")
+        elif data[:1] in (b"\x81", b"\x82"):
+            return ""
+        else:
+            name = "".join(GSM7[code] for code in data.split(b"\xff")[0] if code < 128)
+    except (ValueError, IndexError):
+        return ""
+    return "".join(ch for ch in name if ch.isprintable()).strip()
+
+
+def radio_off(at: WwanAT) -> None:
+    at.require("AT+CFUN=0", 10)
+
+
+def start_sim(at: WwanAT, stop_check=None) -> None:
+    """Start the radio without connecting. The radio off and on again makes the modem read
+    the SIM anew; with it off, no SIM can be read."""
+    radio_off(at)
+    at.require("AT+CMEE=2")
+    at.require("AT+EGTYPE=0")
+    at.require("AT+CFUN=1", 20)
+    wait_sim_ready(at, stop_check=stop_check)
+
+
+def read_sim(at: WwanAT, carriers: Carriers) -> Sim:
+    iccid = read_ef(at, EF_ICCID, 10)
+    ok, text = at.command("AT+CIMI", 5)
+    m = re.search(r"^\s*(\d{6})\d{4,9}\s*$", text, re.M) if ok else None
+    if not iccid.strip("F") or not m:
+        raise NoSim("the SIM card cannot be read")
+    ad = read_ef(at, EF_AD, 0)
+    digits = int(ad[7], 16) if len(ad) >= 8 else None
+    return Sim(iccid, carriers.plmn(m.group(1), digits if digits in (2, 3) else None),
+               decode_spn(read_ef(at, EF_SPN, 17)), read_ef(at, EF_GID1, 0))
+
+
+def signal_bars(at: WwanAT) -> int | None:
+    ok, text = at.command("AT+CESQ", 5)
+    m = re.search(r"\+CESQ:(?:\s*\d+\s*,){5}\s*(\d+)", text) if ok else None
+    if not m or int(m.group(1)) > 97:
+        return None
+    rsrp = int(m.group(1)) - 141  # dBm
+    return next((bars for bars, least in ((5, -98), (4, -108), (3, -118), (2, -128)) if rsrp >= least), 1)
+
+
+def attach(at: WwanAT, profile: dict, erat: str, timeout: float,
+           progress=print, stop_check=None) -> dict:
+    """Connect with PROFILE, after start_sim()."""
+    for label in ("apn", "user", "password"):
+        check_at_string(label, profile[label])
+    auth = profile["auth"]
     if auth not in (0, 1, 2):
         raise ModemError("auth must be 0 (none), 1 (PAP) or 2 (CHAP)")
     if not profile["apn"]:
         raise ModemError("apn must not be empty")
+    if not re.fullmatch(r"\d+(,\d+)*", erat):
+        raise ModemError("erat must be numbers with commas")
 
+    at.require("AT+CEREG=3")
+    for cid in (0, 1):
+        at.require(f'AT+CGDCONT={cid},"IPV4V6","{profile["apn"]}",,0,0,0,0,0,0')
+    at.require('AT+EGDCONT=0,"IPV4V6"')
+    for cid in (0, 1):
+        at.require(f'AT+CGAUTH={cid},{auth},"{profile["user"]}","{profile["password"]}"')
+    at.require("AT+EAPNSYNC")
+    at.require(f"AT+ERAT={erat}")
+    at.require("AT+EGTYPE=4")
+
+    deadline = time.monotonic() + timeout
+    last = None
+    while True:
+        if stop_check is not None and stop_check():
+            raise InterruptedError_("interrupted")
+        stat = parse_cereg(at.command("AT+CEREG?", 5)[1])
+        attached = parse_cgatt(at.command("AT+CGATT?", 5)[1])
+        if (stat, attached) != last:
+            progress(f"CEREG stat={stat} CGATT={attached}")
+            last = (stat, attached)
+        if stat in (1, 5) and attached == 1:
+            break
+        if time.monotonic() >= deadline:
+            csq = parse_csq(at.command("AT+CSQ", 5)[1]) or "?"
+            raise NoRegistration(f"LTE did not register/attach within {timeout:.0f}s (CSQ={csq})")
+        sleep_check(3.0, stop_check)
+
+    cops = parse_cops(at.command("AT+COPS?", 5)[1])
+    ipv4 = parse_ipv4_from_cgpaddr(at.command("AT+CGPADDR=0", 5)[1])
+    if not ipv4:
+        raise ATError("no IPv4 address from AT+CGPADDR=0")
+    dns = parse_dns_from_cgcontrdp(at.command("AT+CGCONTRDP=0", 5)[1])
+    at.require('AT+CGDATA="M-CCMNI",0,1', 10)
+    sleep_check(1.0, stop_check)
+    configure_interface(ipv4, dns)
+    return {"ipv4": ipv4, "dns": dns, "cops": cops}
+
+
+def connect_modem(profile: dict, timeout: float, erat: str,
+                  progress=print, stop_check=None) -> dict:
     at = WwanAT(AT_PORT)
     try:
-        ok, text = at.command("AT+CFUN?", 5)
-        if not ok:
-            raise ATError(f"AT+CFUN?: {text.strip()[-200:]}")
-        m = re.search(r"\+CFUN:\s*(\d+)", text)
-        cfun = int(m.group(1)) if m else None
-        if cfun != 0:
-            at.require("AT+CFUN=0", 10)
-
-        at.require("AT+CMEE=2")
-        at.require("AT+CEREG=3")
-        for cid in (0, 1):
-            at.require(f'AT+CGDCONT={cid},"IPV4V6","{profile["apn"]}",,0,0,0,0,0,0')
-        at.require('AT+EGDCONT=0,"IPV4V6"')
-        for cid in (0, 1):
-            at.require(f'AT+CGAUTH={cid},{auth},"{profile.get("user", "")}",'
-                       f'"{profile.get("password", "")}"')
-        at.require("AT+EAPNSYNC")
-        at.require(f"AT+ERAT={erat}")
-        at.require("AT+EGTYPE=0")
-        at.require("AT+CFUN=1", 20)
-        wait_sim_ready(at, timeout=15.0, stop_check=stop_check)
-        at.require("AT+EGTYPE=4")
-
-        deadline = time.monotonic() + timeout
-        registered = False
-        last = None
-        while time.monotonic() < deadline:
-            if stop_check is not None and stop_check():
-                raise InterruptedError_("interrupted")
-            _, cereg_text = at.command("AT+CEREG?", 5)
-            _, cgatt_text = at.command("AT+CGATT?", 5)
-            stat = parse_cereg(cereg_text)
-            attached = parse_cgatt(cgatt_text)
-            state = (stat, attached)
-            if state != last:
-                progress(f"CEREG stat={stat} CGATT={attached}")
-                last = state
-            if stat in (1, 5) and attached == 1:
-                registered = True
-                break
-            sleep_check(3.0, stop_check)
-        if not registered:
-            _, csq_text = at.command("AT+CSQ", 5)
-            csq = parse_csq(csq_text) or "?"
-            raise ATError(f"LTE did not register/attach within {timeout:.0f}s (CSQ={csq})")
-
-        cops_text = at.command("AT+COPS?", 5)[1]
-        cops = parse_cops(cops_text)
-        addr_text = at.command("AT+CGPADDR=0", 5)[1]
-        ipv4 = parse_ipv4_from_cgpaddr(addr_text)
-        if not ipv4:
-            raise ATError("no IPv4 address from AT+CGPADDR=0")
-        cont_text = at.command("AT+CGCONTRDP=0", 5)[1]
-        dns = parse_dns_from_cgcontrdp(cont_text)
-        at.require('AT+CGDATA="M-CCMNI",0,1', 10)
-        sleep_check(1.0, stop_check)
-        configure_interface(ipv4, dns)
-        return {"ipv4": ipv4, "dns": dns, "cops": cops}
+        start_sim(at, stop_check)
+        return attach(at, profile, erat, timeout, progress, stop_check)
     finally:
         at.close()
 
