@@ -9,10 +9,10 @@
 #           from the linux partition init mounts read-only), or a directory holding vendor/.
 #           planet-firmware makes such a directory from Planet Computers' own package.
 #   ROOT    the mounted target root, for example the card's gemini-arch partition.
-#   RECORD  the device's 514-byte Wi-Fi calibration record (on the station, the copy stage 1
-#           made in RAM: /lib/firmware/mediatek/mt6797/WIFI.storage). Given, it is copied as
-#           WIFI.storage, mode 0600, so the root never mounts nvdata. It differs per device and
-#           is never printed.
+#   RECORD  the device's Wi-Fi calibration record, 514 or 1026 bytes (on the station, the copy
+#           stage 1 made in RAM: /lib/firmware/mediatek/mt6797/WIFI.storage). Given, it is
+#           installed as WIFI.storage, mode 0600, in the driver's 514-byte form (wifi_record,
+#           below), so the root never mounts nvdata. It differs per device and is never printed.
 #
 # Every file is checked against its known SHA-256 before it is put in place. A file already in
 # place is checked and never replaced. An image is read through a read-only loop device and a
@@ -103,6 +103,66 @@ gnss_dsp() {
 	tail -c "+$((desc + 9))" "$1" | head -c 61440
 }
 
+# The record is its data, then 0xaa and a check byte. The driver takes 512 bytes of data and needs a
+# usable address in them. usage: wifi_record RECORD OUTPUT INSTALLED. Says why when it can't.
+#   - Some Geminis hold 1024 bytes: the same first 512, then settings of a newer vendor driver.
+#     Gemian's kernel, with the same firmware, reads the first 512 only. Of the rest, signal
+#     compensation (byte 512) shifts the transmit power, so a record that uses it is refused.
+#   - Some hold no address, and neither does the chip. Gemian then makes one up at each start; here
+#     it is made up once, locally administered, and taken from INSTALLED from then on.
+wifi_record() {
+	out=$2
+	from_address=/dev/urandom at=0
+	if [ -f "$3" ]; then from_address=$3 at=4; fi
+	read -r a b c d e f <<-EOF
+		$(od -An -v -tu1 -j "$at" -N 6 "$from_address")
+	EOF
+	# shellcheck disable=SC2046 # one word per byte
+	set -- $(od -An -v -tu1 "$1")
+	case $# in
+	514 | 1026) size=$(($# - 2)) ;;
+	*) echo "WIFI.storage has an unknown size"; return 1 ;;
+	esac
+	i=0 check=0 own=0 group=0 compensation=0
+	for byte; do
+		if [ "$i" -eq "$size" ]; then
+			[ "$byte" -eq 170 ] || break
+		elif [ "$i" -gt "$size" ]; then
+			[ "$byte" -eq "$check" ] || break
+		else
+			case $i in
+			4) own=$byte group=$((byte & 1)) ;;
+			[5-9]) own=$((own | byte)) ;;
+			512) compensation=$byte ;;
+			esac
+			if [ $((i & 1)) -eq 0 ]; then check=$(((check + byte) & 255)); else check=$((check ^ byte)); fi
+		fi
+		i=$((i + 1))
+	done
+	[ "$i" -eq "$#" ] || { echo "WIFI.storage is damaged"; return 1; }
+	[ "$compensation" -eq 0 ] || { echo "WIFI.storage uses signal compensation, which the driver can't apply"; return 1; }
+	i=0 check=0
+	for byte; do
+		[ "$i" -lt 512 ] || break
+		if [ "$own" -eq 0 ] || [ "$group" -eq 1 ]; then
+			case $i in
+			4) byte=$(((a & 252) | 2)) ;;
+			5) byte=$b ;;
+			6) byte=$c ;;
+			7) byte=$d ;;
+			8) byte=$e ;;
+			9) byte=$f ;;
+			esac
+		fi
+		if [ $((i & 1)) -eq 0 ]; then check=$(((check + byte) & 255)); else check=$((check ^ byte)); fi
+		# shellcheck disable=SC2059 # the format is the byte
+		printf "\\$(printf %03o "$byte")"
+		i=$((i + 1))
+	done >"$out"
+	# shellcheck disable=SC2059 # the format is the two bytes
+	printf "\\252\\$(printf %03o "$check")" >>"$out"
+}
+
 if [ -f "$source" ]; then
 	# A read-only ext4 mount can still clear an orphan list, so the loop device refuses
 	# writes as well.
@@ -158,29 +218,25 @@ done <<EOF
 $FILES
 EOF
 
-# The Wi-Fi record: per device, so checked by size and, once in place, by comparison only.
+# The Wi-Fi record: per device, so once in place it is checked by comparison only.
 if [ -n "$record" ]; then
 	target=$dir/WIFI.storage
-	if [ ! -f "$record" ] || [ "$(wc -c <"$record")" -ne 514 ]; then
+	if [ ! -f "$record" ]; then
 		echo "WIFI.storage missing"
 		status=1
+	elif ! (umask 077 && wifi_record "$record" "$target.partial" "$target"); then
+		status=1
 	elif [ -e "$target" ] || [ -L "$target" ]; then
-		if [ -f "$target" ] && [ ! -L "$target" ] && [ "$(sum "$record")" = "$(sum "$target")" ]; then
+		if [ -f "$target" ] && [ ! -L "$target" ] && [ "$(sum "$target.partial")" = "$(sum "$target")" ]; then
 			echo "WIFI.storage kept"
 		else
 			echo "WIFI.storage mismatch-in-place"
 			status=1
 		fi
+		rm -f "$target.partial"
 	else
-		(umask 077 && cp "$record" "$target.partial")
-		if [ "$(sum "$record")" = "$(sum "$target.partial")" ]; then
-			mv "$target.partial" "$target"
-			echo "WIFI.storage copied"
-		else
-			rm -f "$target.partial"
-			echo "WIFI.storage mismatch"
-			status=1
-		fi
+		mv "$target.partial" "$target"
+		echo "WIFI.storage copied"
 	fi
 fi
 sync
