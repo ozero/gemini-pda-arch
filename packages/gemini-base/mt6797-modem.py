@@ -33,6 +33,8 @@ from pathlib import Path
 
 AT_PORT = "/dev/wwan0at0"
 IFNAME = "wwan0"
+# After Wi-Fi (networkd gives it 1024), so 4G carries the traffic only without Wi-Fi.
+ROUTE_METRIC = "2048"
 PROFILE = Path("/etc/gemini/modem.json")
 LOCK = Path("/run/gemini-modem.lock")
 RESOLV_CONF = Path("/etc/resolv.conf")
@@ -252,12 +254,14 @@ def configure_interface(ipv4: str, dns: list[str]) -> None:
             subprocess.run(["ip", "addr", "del", f"{old}/32", "dev", IFNAME],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     subprocess.run(["ip", "addr", "replace", f"{ipv4}/32", "dev", IFNAME], check=True)
-    subprocess.run(["ip", "route", "replace", "default", "dev", IFNAME], check=True)
+    subprocess.run(["ip", "route", "replace", "default", "dev", IFNAME,
+                    "metric", ROUTE_METRIC], check=True)
     if not dns:
         return
     if resolved_active():
         subprocess.run(["resolvectl", "dns", IFNAME, *dns], check=True)
-        subprocess.run(["resolvectl", "domain", IFNAME, "~."], check=True)
+        # Not the domain "~.": it would send every query over 4G even with Wi-Fi up.
+        subprocess.run(["resolvectl", "default-route", IFNAME, "yes"], check=True)
     else:
         with RESOLV_CONF.open("w", encoding="ascii") as f:
             f.write(f"# Written by gemini modem ({IFNAME})\n")
