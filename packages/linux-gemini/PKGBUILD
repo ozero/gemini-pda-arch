@@ -12,7 +12,7 @@ license=('GPL-2.0-only')
 # The configuration in the kernel names pahole's version, so it is always there.
 makedepends=('bc' 'cpio' 'gettext' 'git' 'jq' 'libelf' 'openssl' 'pahole' 'perl' 'python' 'tar' 'xz')
 options=('!debug' '!strip')
-_commit=7c2aa9a1b537f221eabf1b50e19b8a5afc32d7da
+_commit=61291f416eb638080dca27d82f3d5aa16b5c9fef
 _profile=mt6797-a53-release
 # Build from a prebuilt artifact (the managed cross build on x86_64) instead
 # of compiling the kernel again. Only the boot-image package is produced in

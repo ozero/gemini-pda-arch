@@ -46,6 +46,41 @@ class ATError(ModemError):
     pass
 
 
+class InterruptedError_(ModemError):
+    pass
+
+
+def sleep_check(seconds: float, stop_check=None) -> None:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        if stop_check is not None and stop_check():
+            raise InterruptedError_("interrupted")
+        time.sleep(min(0.5, max(0.0, end - time.monotonic())))
+
+
+def wait_sim_ready(at: WwanAT, timeout: float = 15.0, stop_check=None) -> None:
+    deadline = time.monotonic() + timeout
+    last_text = ""
+    while time.monotonic() < deadline:
+        if stop_check is not None and stop_check():
+            raise InterruptedError_("interrupted")
+        ok, text = at.command("AT+CPIN?", 5)
+        last_text = text.strip()
+        if ok and "+CPIN: READY" in text:
+            # Give MD1 a brief settle window for +EIND: 1 (SIM EF init) before
+            # triggering PS attach with AT+EGTYPE=4.
+            sleep_check(2.0, stop_check)
+            return
+        if "+CPIN:" in text and "READY" not in text:
+            m = re.search(r"\+CPIN:\s*([^\r\n]+)", text)
+            state = m.group(1).strip() if m else "LOCKED"
+            raise ModemError(f"SIM is not ready ({state}); SIM PIN/PUK unlock is not supported")
+        if "SIM not inserted" in text:
+            raise ModemError("no SIM card detected")
+        sleep_check(1.0, stop_check)
+    raise ATError(f"SIM did not become READY within {timeout:.0f}s ({last_text[-120:]})")
+
+
 class WwanAT:
     def __init__(self, path: str):
         self.path = path
@@ -155,6 +190,11 @@ def parse_dns_from_cgcontrdp(text: str) -> list[str]:
     return dns
 
 
+def parse_csq(text: str) -> str | None:
+    m = re.search(r"\+CSQ:\s*(\d+)\s*,\s*(\d+)", text)
+    return f"{m.group(1)},{m.group(2)}" if m else None
+
+
 def parse_cops(text: str) -> str | None:
     for line in text.splitlines():
         if line.startswith("+COPS:"):
@@ -241,13 +281,13 @@ def at_open(path: str = AT_PORT) -> WwanAT | None:
 
 
 def connect_modem(profile: dict, timeout: float, erat: str,
-                  progress=print) -> dict:
+                  progress=print, stop_check=None) -> dict:
     for value, label in ((profile["apn"], "apn"), (profile.get("user", ""), "user"),
                          (profile.get("password", ""), "password")):
         check_at_string(label, value)
     auth = int(profile.get("auth", 0))
-    if auth not in (0, 1, 2, 3):
-        raise ModemError("auth must be 0 (none), 1 (PAP), 2 (CHAP) or 3 (PAP/CHAP)")
+    if auth not in (0, 1, 2):
+        raise ModemError("auth must be 0 (none), 1 (PAP) or 2 (CHAP)")
     if not profile["apn"]:
         raise ModemError("apn must not be empty")
 
@@ -273,13 +313,15 @@ def connect_modem(profile: dict, timeout: float, erat: str,
         at.require(f"AT+ERAT={erat}")
         at.require("AT+EGTYPE=0")
         at.require("AT+CFUN=1", 20)
-        time.sleep(2)
+        wait_sim_ready(at, timeout=15.0, stop_check=stop_check)
         at.require("AT+EGTYPE=4")
 
         deadline = time.monotonic() + timeout
         registered = False
         last = None
         while time.monotonic() < deadline:
+            if stop_check is not None and stop_check():
+                raise InterruptedError_("interrupted")
             _, cereg_text = at.command("AT+CEREG?", 5)
             _, cgatt_text = at.command("AT+CGATT?", 5)
             stat = parse_cereg(cereg_text)
@@ -291,9 +333,11 @@ def connect_modem(profile: dict, timeout: float, erat: str,
             if stat in (1, 5) and attached == 1:
                 registered = True
                 break
-            time.sleep(3)
+            sleep_check(3.0, stop_check)
         if not registered:
-            raise ATError(f"LTE did not register/attach within {timeout:.0f}s")
+            _, csq_text = at.command("AT+CSQ", 5)
+            csq = parse_csq(csq_text) or "?"
+            raise ATError(f"LTE did not register/attach within {timeout:.0f}s (CSQ={csq})")
 
         cops_text = at.command("AT+COPS?", 5)[1]
         cops = parse_cops(cops_text)
@@ -304,7 +348,7 @@ def connect_modem(profile: dict, timeout: float, erat: str,
         cont_text = at.command("AT+CGCONTRDP=0", 5)[1]
         dns = parse_dns_from_cgcontrdp(cont_text)
         at.require('AT+CGDATA="M-CCMNI",0,1', 10)
-        time.sleep(1)
+        sleep_check(1.0, stop_check)
         configure_interface(ipv4, dns)
         return {"ipv4": ipv4, "dns": dns, "cops": cops}
     finally:
@@ -472,26 +516,39 @@ def cmd_status(args: argparse.Namespace) -> int:
               f"user={profile.get('user', '')} password={password} "
               f"auto={'yes' if profile.get('auto', True) else 'no'}")
     print(f"port: {AT_PORT} present={'yes' if os.path.exists(AT_PORT) else 'no'}")
-    at = at_open()
-    if at is None:
+    if os.geteuid() != 0:
         if os.path.exists(AT_PORT):
             print("at: permission denied (run with sudo for registration status)")
         else:
             print("at: unavailable (modem not started or latched)")
     else:
         try:
-            _, cereg = at.command("AT+CEREG?", 5)
-            _, cgatt = at.command("AT+CGATT?", 5)
-            _, cgact = at.command("AT+CGACT?", 5)
-            _, cops = at.command("AT+COPS?", 5)
-            print(f"registration: CEREG stat={parse_cereg(cereg)} "
-                  f"CGATT={parse_cgatt(cgatt)} CID0_active={parse_cgact0(cgact)}")
-            if parse_cops(cops):
-                print(parse_cops(cops))
-        except (OSError, ATError) as error:
-            print(f"at: query failed: {error}")
-        finally:
-            at.close()
+            with Lock(blocking=False):
+                at = at_open()
+                if at is None:
+                    print("at: unavailable (modem not started or latched)")
+                else:
+                    try:
+                        _, cpin = at.command("AT+CPIN?", 5)
+                        _, cereg = at.command("AT+CEREG?", 5)
+                        _, cgatt = at.command("AT+CGATT?", 5)
+                        _, cgact = at.command("AT+CGACT?", 5)
+                        _, cops = at.command("AT+COPS?", 5)
+                        _, csq = at.command("AT+CSQ", 5)
+                        m_cpin = re.search(r"\+CPIN:\s*([^\r\n]+)", cpin)
+                        sim_state = m_cpin.group(1).strip() if m_cpin else (
+                            "absent" if "SIM not inserted" in cpin else "busy/unknown")
+                        print(f"sim: {sim_state} csq={parse_csq(csq) or '-'}")
+                        print(f"registration: CEREG stat={parse_cereg(cereg)} "
+                              f"CGATT={parse_cgatt(cgatt)} CID0_active={parse_cgact0(cgact)}")
+                        if parse_cops(cops):
+                            print(parse_cops(cops))
+                    except (OSError, ATError) as error:
+                        print(f"at: query failed: {error}")
+                    finally:
+                        at.close()
+        except BlockingIOError:
+            print("at: busy (connection operation in progress)")
     ips = iface_ipv4()
     print(f"{IFNAME}: ipv4={','.join(ips) if ips else '-'}")
     routes = default_routes()
@@ -517,7 +574,7 @@ def log(message: str) -> None:
     print(f"gemini-modem: {message}", flush=True)
 
 
-def daemon() -> int:
+def daemon(_args: argparse.Namespace) -> int:
     require_root()
     stop = False
 
@@ -530,6 +587,15 @@ def daemon() -> int:
     log("started")
     waiting_port = False
     backoff_until = 0.0
+    def should_stop() -> bool:
+        return stop
+
+    def pause(seconds: float) -> None:
+        try:
+            sleep_check(seconds, should_stop)
+        except InterruptedError_:
+            pass
+
     while not stop:
         try:
             profile = load_profile()
@@ -538,20 +604,20 @@ def daemon() -> int:
             profile = None
         if profile is None or not profile.get("auto", True):
             waiting_port = False
-            time.sleep(10)
+            pause(10)
             continue
         if not os.path.exists(AT_PORT):
             if not waiting_port:
                 log(f"waiting for {AT_PORT}")
                 waiting_port = True
-            time.sleep(5)
+            pause(5)
             continue
         waiting_port = False
         if is_connected():
-            time.sleep(10)
+            pause(10)
             continue
         if time.monotonic() < backoff_until:
-            time.sleep(5)
+            pause(5)
             continue
         try:
             with Lock(blocking=False):
@@ -559,15 +625,18 @@ def daemon() -> int:
                     continue
                 log("connecting saved profile")
                 result = connect_modem(profile, 90.0, profile.get("erat", "3,4"),
-                                       progress=lambda line: log(line))
+                                       progress=lambda line: log(line),
+                                       stop_check=should_stop)
                 log(f"connected ipv4={result['ipv4']}")
         except BlockingIOError:
-            time.sleep(5)
+            pause(5)
             continue
+        except InterruptedError_:
+            break
         except (OSError, ModemError, subprocess.CalledProcessError) as error:
             log(f"connect failed: {error}")
             backoff_until = time.monotonic() + 60
-        time.sleep(10)
+        pause(10)
     log("stopped")
     return 0
 
@@ -578,8 +647,8 @@ def main() -> int:
 
     p_connect = sub.add_parser("connect", help="save the profile and connect")
     p_connect.add_argument("--apn", help="APN; omit to use the saved profile")
-    p_connect.add_argument("--auth", type=int, choices=(0, 1, 2, 3), default=0,
-                           help="AT+CGAUTH authentication (0 none, 1 PAP, 2 CHAP, 3 both)")
+    p_connect.add_argument("--auth", type=int, choices=(0, 1, 2), default=0,
+                           help="AT+CGAUTH authentication (0 none, 1 PAP, 2 CHAP)")
     p_connect.add_argument("--user", default="")
     p_connect.add_argument("--password", default="")
     p_connect.add_argument("--password-stdin", action="store_true",
