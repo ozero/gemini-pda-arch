@@ -5,12 +5,14 @@
 # gemini-battery-temp.patch: the battery temperature in the Power tab, and
 # gemini-power-compact.patch: a more compact battery card (owner, 2026-11-11), and with
 # gemini-idle-resume.patch: idle behaviors re-armed after a resume, so a timer wake suspends
-# again (owner, 2026-12-09). This project's repository comes first in pacman.conf, so Arch's
-# next release does not replace this one: card/arch-check.py says when it is behind.
+# again (owner, 2026-12-09), and with gemini-rect-interior.patch: panels open faster on the
+# Mali, which spent most of a frame on the inside of rects (2026-12-27). This project's
+# repository comes first in pacman.conf, so Arch's next release does not replace this one:
+# card/arch-check.py says when it is behind.
 _pkgname=noctalia
 pkgname=noctalia
 pkgver=5.8.0
-pkgrel=1.1
+pkgrel=1.2
 pkgdesc='A sleek, customizable desktop shell crafted for Wayland'
 arch=('aarch64')
 url='https://github.com/noctalia-dev/noctalia'
@@ -26,14 +28,15 @@ optdepends=('ddcutil: monitor brightness control'
 makedepends=('meson' 'ninja' 'nlohmann-json' 'pkgconf' 'stb' 'wayland-protocols')
 source=("${_pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
         gemini-cpu-name.patch gemini-battery-temp.patch gemini-power-compact.patch
-        gemini-idle-resume.patch)
-sha256sums=('94f50753f26c9ff382b09e9c9e63389a090bc547611e370e9d35a7bb5c3af0fc' SKIP SKIP SKIP SKIP)
+        gemini-idle-resume.patch gemini-rect-interior.patch)
+sha256sums=('94f50753f26c9ff382b09e9c9e63389a090bc547611e370e9d35a7bb5c3af0fc' SKIP SKIP SKIP SKIP SKIP)
 
 prepare() {
     patch -d "${_pkgname}-${pkgver}" -p1 <gemini-cpu-name.patch
     patch -d "${_pkgname}-${pkgver}" -p1 <gemini-battery-temp.patch
     patch -d "${_pkgname}-${pkgver}" -p1 <gemini-power-compact.patch
     patch -d "${_pkgname}-${pkgver}" -p1 <gemini-idle-resume.patch
+    patch -d "${_pkgname}-${pkgver}" -p1 <gemini-rect-interior.patch
 }
 
 build() {

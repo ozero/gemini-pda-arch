@@ -1,0 +1,299 @@
+Noctalia fills the inside of rects without the rounded-rect shader (gemini-pda-arch, MIT).
+
+The rounded-rect shader works out up to three shape distances for every pixel. On the
+Gemini's Mali-T880, one frame of the control center kept the GPU busy for about 330 ms,
+and opening it takes two (2026-12-27). Nearly all of those pixels lie deep inside a shape,
+where the result is the plain fill color, or nothing at all under a shadow's cutout. Cut
+the quad into a grid, send only the cells with an edge or a corner through that shader,
+fill the rest with one color, and draw nothing inside a cutout. Gradients, inverted fills
+and rects without antialiasing are drawn as before.
+
+--- a/lib/render/programs/rect_program.h
++++ b/lib/render/programs/rect_program.h
+@@ -26,6 +26,13 @@
+ 
+ private:
+   ShaderProgram m_program;
++  // Fills the part of a rect that no edge, corner or border reaches.
++  ShaderProgram m_interiorProgram;
++  GLint m_interiorPositionLocation = -1;
++  GLint m_interiorSurfaceSizeLocation = -1;
++  GLint m_interiorQuadSizeLocation = -1;
++  GLint m_interiorTransformLocation = -1;
++  GLint m_interiorColorLocation = -1;
+   GLint m_positionLocation = -1;
+   GLint m_surfaceSizeLocation = -1;
+   GLint m_quadSizeLocation = -1;
+--- a/lib/render/programs/rect_program.cpp
++++ b/lib/render/programs/rect_program.cpp
+@@ -2,7 +2,11 @@
+ 
+ #include "render/core/render_styles.h"
+ 
++#include <algorithm>
+ #include <array>
++#include <cmath>
++#include <cstddef>
++#include <span>
+ #include <stdexcept>
+ 
+ namespace {
+@@ -393,6 +397,168 @@
+ }
+ )";
+ 
++  constexpr char kInteriorVertexShaderSource[] = R"(
++precision highp float;
++
++attribute vec2 a_position;
++uniform vec2 u_surface_size;
++uniform vec2 u_quad_size;
++uniform mat3 u_transform;
++
++vec2 to_ndc(vec2 pixel_pos) {
++    vec2 normalized = pixel_pos / u_surface_size;
++    return vec2(normalized.x * 2.0 - 1.0, 1.0 - normalized.y * 2.0);
++}
++
++void main() {
++    vec2 local = a_position * u_quad_size;
++    vec3 pixel = u_transform * vec3(local, 1.0);
++    gl_Position = vec4(to_ndc(pixel.xy), 0.0, 1.0);
++}
++)";
++
++  constexpr char kInteriorFragmentShaderSource[] = R"(
++precision highp float;
++
++uniform vec4 u_color;
++
++void main() {
++    gl_FragColor = u_color;
++}
++)";
++
++  // The rounded-rect shader works out up to three shape distances for every pixel. On a
++  // small GPU a panel-sized rect costs tens of milliseconds, nearly all of it for pixels
++  // deep inside the shape, where the result is known: the plain fill color, or nothing at
++  // all under a shadow's cutout. So the quad is cut into a 5x5 grid, and only the cells an
++  // edge or a corner can reach go through that shader.
++  //
++  //   e e e e e    e: edge cell, the rounded-rect shader
++  //   e e . e e    .: interior cell
++  //   e . . . e    The cells next to the grid's corners hold the corner arcs.
++  //   e e . e e
++  //   e e e e e
++  constexpr std::size_t kGridLines = 6;
++  constexpr std::size_t kFloatsPerCell = 12;
++  constexpr std::size_t kInteriorCells = 5;
++  constexpr std::size_t kEdgeCells = (kGridLines - 1) * (kGridLines - 1) - kInteriorCells;
++  // Below this many square units, a second draw call costs more than it saves.
++  constexpr float kMinInteriorArea = 1024.0F;
++
++  using GridLines = std::array<float, kGridLines>;
++
++  struct RectCells {
++    std::array<GLfloat, kEdgeCells * kFloatsPerCell> edge{};
++    std::array<GLfloat, kInteriorCells * kFloatsPerCell> interior{};
++  };
++
++  constexpr bool isInteriorCell(std::size_t col, std::size_t row) {
++    const bool inner = col >= 1 && col <= 3 && row >= 1 && row <= 3;
++    return inner && (col == 2 || row == 2);
++  }
++
++  // The grid along one axis, as fractions of the quad: its start, the body's edge moved in
++  // by `depth`, the end of the corner arcs, and the same from the other side. False if
++  // nothing is left between the corners.
++  bool gridLines(float quadSize, float bodyStart, float bodyEnd, float depth, float corner, GridLines& lines) {
++    const float cornerDepth = std::max(depth, corner);
++    lines = {0.0F,
++             (bodyStart + depth) / quadSize,
++             (bodyStart + cornerDepth) / quadSize,
++             (bodyEnd - cornerDepth) / quadSize,
++             (bodyEnd - depth) / quadSize,
++             1.0F};
++    // A shadow's cutout is offset from the shadow, so part of it can lie outside the quad.
++    for (float& line : lines) {
++      line = std::clamp(line, 0.0F, 1.0F);
++    }
++    return lines[2] < lines[3];
++  }
++
++  void buildCells(const GridLines& xs, const GridLines& ys, RectCells& cells) {
++    std::size_t edge = 0;
++    std::size_t interior = 0;
++    for (std::size_t row = 0; row + 1 < kGridLines; ++row) {
++      for (std::size_t col = 0; col + 1 < kGridLines; ++col) {
++        const float x0 = xs[col];
++        const float x1 = xs[col + 1];
++        const float y0 = ys[row];
++        const float y1 = ys[row + 1];
++        const std::array<GLfloat, kFloatsPerCell> cell = {x0, y0, x1, y0, x0, y1, x0, y1, x1, y0, x1, y1};
++        if (isInteriorCell(col, row)) {
++          std::ranges::copy(cell, cells.interior.begin() + static_cast<std::ptrdiff_t>(interior));
++          interior += kFloatsPerCell;
++        } else {
++          std::ranges::copy(cell, cells.edge.begin() + static_cast<std::ptrdiff_t>(edge));
++          edge += kFloatsPerCell;
++        }
++      }
++    }
++  }
++
++  // Cuts the quad around the pixels whose result does not depend on a distance. False if the
++  // whole quad has to go through the rounded-rect shader.
++  bool splitInterior(
++      float width, float height, float padding, float quadWidth, float quadHeight, const RoundedRectStyle& style,
++      const Mat3& transform, RectCells& cells
++  ) {
++    if (!style.outerShadow && (style.invertFill || style.fillMode == FillMode::LinearGradient)) {
++      return false;
++    }
++    // Without antialiasing, rounding in another triangle could flip a pixel right on the edge.
++    if (style.noAa) {
++      return false;
++    }
++
++    // Antialiasing reaches about one device pixel into the shape. Two units on the surface
++    // cover that at any output scale from 0.5 up; a scaled-down node needs more of its own.
++    const float scaleX = std::hypot(transform.m[0], transform.m[1]);
++    const float scaleY = std::hypot(transform.m[3], transform.m[4]);
++    const float minScale = std::min(scaleX, scaleY);
++    if (!(minScale > 0.05F)) {
++      return false;
++    }
++    const float aaDepth = 2.0F / minScale;
++
++    // The body, as shape_distance() has it.
++    const float left = std::min(std::max(style.logicalInset.left, 0.0F), width);
++    const float top = std::min(std::max(style.logicalInset.top, 0.0F), height);
++    const float right = std::max(left, width - std::max(style.logicalInset.right, 0.0F));
++    const float bottom = std::max(top, height - std::max(style.logicalInset.bottom, 0.0F));
++    const float maxRadius = std::min(right - left, bottom - top) * 0.5F;
++    const float radius = std::clamp(
++        std::max({style.radius.tl, style.radius.tr, style.radius.br, style.radius.bl}), 0.0F, std::max(maxRadius, 0.0F)
++    );
++
++    float offsetX = padding;
++    float offsetY = padding;
++    float depth = std::max(style.borderWidth, 0.0F) + aaDepth;
++    if (style.outerShadow) {
++      // Nothing is drawn inside the cutout, whose edge is 0.85 units soft.
++      offsetX -= style.shadowCutoutOffsetX;
++      offsetY -= style.shadowCutoutOffsetY;
++      depth = 1.0F + aaDepth;
++    }
++
++    GridLines xs{};
++    GridLines ys{};
++    if (!gridLines(quadWidth, offsetX + left, offsetX + right, depth, radius + aaDepth, xs)
++        || !gridLines(quadHeight, offsetY + top, offsetY + bottom, depth, radius + aaDepth, ys)
++        || (xs[3] - xs[2]) * quadWidth * (ys[3] - ys[2]) * quadHeight < kMinInteriorArea) {
++      return false;
++    }
++    buildCells(xs, ys, cells);
++    return true;
++  }
++
++  void drawTriangles(GLint positionLocation, std::span<const GLfloat> vertices) {
++    const auto posAttr = static_cast<GLuint>(positionLocation);
++    glVertexAttribPointer(posAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices.data());
++    glEnableVertexAttribArray(posAttr);
++    glDrawArrays(GL_TRIANGLES, 0, static_cast<GLsizei>(vertices.size() / 2));
++    glDisableVertexAttribArray(posAttr);
++  }
++
+ } // namespace
+ 
+ void RectProgram::ensureInitialized() {
+@@ -464,6 +630,20 @@
+       || m_transformLocation < 0) {
+     throw std::runtime_error("failed to query rounded-rect shader locations");
+   }
++
++  m_interiorProgram.create(kInteriorVertexShaderSource, kInteriorFragmentShaderSource);
++  m_interiorPositionLocation = glGetAttribLocation(m_interiorProgram.id(), "a_position");
++  m_interiorSurfaceSizeLocation = glGetUniformLocation(m_interiorProgram.id(), "u_surface_size");
++  m_interiorQuadSizeLocation = glGetUniformLocation(m_interiorProgram.id(), "u_quad_size");
++  m_interiorTransformLocation = glGetUniformLocation(m_interiorProgram.id(), "u_transform");
++  m_interiorColorLocation = glGetUniformLocation(m_interiorProgram.id(), "u_color");
++  if (m_interiorPositionLocation < 0
++      || m_interiorSurfaceSizeLocation < 0
++      || m_interiorQuadSizeLocation < 0
++      || m_interiorTransformLocation < 0
++      || m_interiorColorLocation < 0) {
++    throw std::runtime_error("failed to query rect interior shader locations");
++  }
+ }
+ 
+ void RectProgram::destroy() {
+@@ -498,9 +678,18 @@
+   m_shadowExclusionLogicalInsetLocation = -1;
+   m_shadowExclusionRadiiLocation = -1;
+   m_transformLocation = -1;
++  m_interiorProgram.destroy();
++  m_interiorPositionLocation = -1;
++  m_interiorSurfaceSizeLocation = -1;
++  m_interiorQuadSizeLocation = -1;
++  m_interiorTransformLocation = -1;
++  m_interiorColorLocation = -1;
+ }
+ 
+-void RectProgram::abandon() noexcept { m_program.abandon(); }
++void RectProgram::abandon() noexcept {
++  m_program.abandon();
++  m_interiorProgram.abandon();
++}
+ 
+ void RectProgram::draw(
+     float surfaceWidth, float surfaceHeight, float width, float height, const RoundedRectStyle& style,
+@@ -510,16 +699,26 @@
+     return;
+   }
+ 
+-  const std::array<GLfloat, 12> vertices = {
+-      0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F, 1.0F,
+-  };
+-
+   const float padding = std::max(style.borderWidth + style.softness + 2.0F, 2.0F);
+   const float quadWidth = width + padding * 2.0F;
+   const float quadHeight = height + padding * 2.0F;
+   const float rectOrigin = padding;
+   const Mat3 quadTransform = transform * Mat3::translation(-padding, -padding);
+ 
++  RectCells cells;
++  const bool split = splitInterior(width, height, padding, quadWidth, quadHeight, style, transform, cells);
++  if (split && !style.outerShadow && style.fillMode == FillMode::Solid && style.fill.a > 0.0F) {
++    glUseProgram(m_interiorProgram.id());
++    glUniform2f(m_interiorSurfaceSizeLocation, surfaceWidth, surfaceHeight);
++    glUniform2f(m_interiorQuadSizeLocation, quadWidth, quadHeight);
++    glUniformMatrix3fv(m_interiorTransformLocation, 1, GL_FALSE, quadTransform.m.data());
++    glUniform4f(
++        m_interiorColorLocation, style.fill.r * style.fill.a, style.fill.g * style.fill.a, style.fill.b * style.fill.a,
++        style.fill.a
++    );
++    drawTriangles(m_interiorPositionLocation, cells.interior);
++  }
++
+   glUseProgram(m_program.id());
+   glUniform2f(m_surfaceSizeLocation, surfaceWidth, surfaceHeight);
+   glUniform2f(m_quadSizeLocation, quadWidth, quadHeight);
+@@ -581,9 +780,12 @@
+       style.shadowExclusionRadius.br, style.shadowExclusionRadius.bl
+   );
+   glUniformMatrix3fv(m_transformLocation, 1, GL_FALSE, quadTransform.m.data());
+-  const auto posAttr = static_cast<GLuint>(m_positionLocation);
+-  glVertexAttribPointer(posAttr, 2, GL_FLOAT, GL_FALSE, 0, vertices.data());
+-  glEnableVertexAttribArray(posAttr);
+-  glDrawArrays(GL_TRIANGLES, 0, 6);
+-  glDisableVertexAttribArray(posAttr);
++  if (split) {
++    drawTriangles(m_positionLocation, cells.edge);
++    return;
++  }
++  constexpr std::array<GLfloat, kFloatsPerCell> kQuad = {
++      0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 1.0F, 1.0F, 0.0F, 1.0F, 1.0F,
++  };
++  drawTriangles(m_positionLocation, kQuad);
+ }
