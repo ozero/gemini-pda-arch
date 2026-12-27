@@ -17,7 +17,8 @@ loader=/usr/lib/gemini/md1-fs-register.py
 provider=/dev/mt6797-md1-fs-provider
 parts=/run/gemini-modem/part
 
-mkdir -p -m 0755 "$state"
+mkdir -p "$state"
+chmod 0755 "$state"
 : >"$status"
 log() {
 	printf '%s\n' "$1" >>"$status"
@@ -63,7 +64,8 @@ cleanup() {
 trap cleanup EXIT
 
 rm -rf "$parts"
-mkdir -p -m 0700 "$parts/Z" "$parts/X" "$parts/Y"
+mkdir -p "$parts/Z" "$parts/X" "$parts/Y"
+chmod 0700 "$parts/Z" "$parts/X" "$parts/Y"
 mount_one() {
 	local label=$1 dev=/dev/$2 dir=$parts/$3
 	if ! blockdev --setro "$dev"; then
@@ -101,7 +103,8 @@ if python3 "$loader" "$parts/Z" "$parts/X" "$parts/Y" \
 	# Tell systemd-sleep directly to use s2idle while the modem is active in
 	# this boot (overrides 50-gemini.conf's MemorySleepMode=deep without
 	# affecting Wi-Fi-only boots).
-	mkdir -p -m 0755 /run/systemd/sleep.conf.d
+	mkdir -p /run/systemd/sleep.conf.d
+	chmod 0755 /run/systemd/sleep.conf.d
 	printf '[Sleep]\nMemorySleepMode=s2idle\n' \
 		>/run/systemd/sleep.conf.d/60-gemini-modem.conf
 	waited=0

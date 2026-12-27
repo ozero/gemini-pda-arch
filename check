@@ -1,7 +1,7 @@
 #!/bin/bash
 # SPDX-License-Identifier: MIT
 # Checks the tracked files before a commit: no personal paths, keys, tokens or MAC
-# addresses, no images, firmware or other binaries, and ShellCheck on the scripts.
+# addresses, no images, firmware or other binaries, ShellCheck on the scripts, and the modem tests.
 set -uo pipefail
 cd "$(dirname "$0")" || exit 2
 failed=0
@@ -23,5 +23,6 @@ for name in subprocess.run(["git", "ls-files"], capture_output=True, text=True, 
     if name.endswith(".py") or text.startswith((b"#!/usr/bin/env python3", b"#!/usr/bin/python3")):
         ast.parse(text, name)
 PY
+python3 -B -m unittest discover -s packages/gemini-base/tests || fail 'the modem tests'
 [ "$failed" = 0 ] && echo check=pass
 exit "$failed"
