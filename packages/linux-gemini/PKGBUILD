@@ -4,7 +4,7 @@
 # the image for the boot partition. So a new one takes a new gemini-boot as well.
 pkgbase=linux-gemini
 pkgver=7.3.8
-pkgrel=5.3
+pkgrel=5.4
 pkgdesc='Linux for the Gemini PDA'
 arch=('aarch64')
 url='https://github.com/ixoo/gemini-pda-linux'
@@ -12,7 +12,7 @@ license=('GPL-2.0-only')
 # The configuration in the kernel names pahole's version, so it is always there.
 makedepends=('bc' 'cpio' 'gettext' 'git' 'jq' 'libelf' 'openssl' 'pahole' 'perl' 'python' 'tar' 'xz')
 options=('!debug' '!strip')
-_commit=ea42fed78919bd60d955625581858d92db99e41b
+_commit=704ce702b9d80d325e481a9d8380fb64490c75e8
 _profile=mt6797-a53-release
 # Build from a prebuilt artifact (the managed cross build on x86_64) instead
 # of compiling the kernel again. Only the boot-image package is produced in
