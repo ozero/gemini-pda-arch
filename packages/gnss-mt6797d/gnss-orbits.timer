@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: MIT
+# This clock stands still while the Gemini sleeps, and the timer never wakes it.
+[Unit]
+Description=GPS orbits ahead of time
+
+[Timer]
+OnBootSec=3min
+OnUnitInactiveSec=10min
+AccuracySec=1min
+WakeSystem=no

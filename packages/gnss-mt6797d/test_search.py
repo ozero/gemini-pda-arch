@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """The search order of gnss-mt6797d, with made-up satellites and a made-up place. No hardware, no captures."""
 import contextlib
+import http.server
 import importlib.machinery
 import importlib.util
 import io
@@ -13,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tty
 import unittest
@@ -147,6 +149,112 @@ class Place(unittest.TestCase):
             self.assertIsNone(d.load_place(self.path), text)
 
 
+class Ahead(unittest.TestCase):
+    """Getting the orbits ahead of time: with the screen on and over Wi-Fi only."""
+
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.root = pathlib.Path(self.dir.name)
+        self.path = str(self.root / "orbits.json")
+        self.asked = []
+
+    def ahead(self, screen=True, interface="wlan0", got=None, now=NOW):
+        def get(url, now, interface):
+            self.asked.append(interface)
+            if isinstance(got, Exception):
+                raise got
+            return got if got is not None else constellation(now)
+        return d.fetch_ahead(self.path, "url", now, screen, interface, get)
+
+    def keep(self, orbits, age):
+        d.save_orbits(self.path, orbits)
+        os.utime(self.path, (NOW - age,) * 2)
+
+    def test_gets_them_with_the_screen_on_and_wifi(self):
+        self.assertIn("24 orbits", self.ahead())
+        self.assertEqual(self.asked, ["wlan0"])
+        self.assertEqual(len(d.load_orbits(self.path, NOW)), 24)
+
+    def test_nothing_with_the_screen_off_or_without_wifi(self):
+        self.assertIsNone(self.ahead(screen=False))
+        self.assertIsNone(self.ahead(interface=None))
+        self.assertEqual(self.asked, [])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_nothing_while_the_kept_ones_last(self):
+        self.keep(constellation(NOW), 1800)
+        self.assertIsNone(self.ahead())
+        self.keep(constellation(NOW), 4000)      # they end 2 h after their time
+        self.assertIsNone(self.ahead())
+        self.assertEqual(self.asked, [])
+
+    def test_again_before_the_kept_ones_end(self):
+        self.keep(constellation(NOW - 3600), 3700)
+        self.ahead()
+        self.assertEqual(self.asked, ["wlan0"])
+
+    def test_not_again_and_again_when_the_server_has_no_newer_ones(self):
+        self.keep(constellation(NOW - 3600), 600)
+        self.ahead()
+        self.assertEqual(self.asked, [])
+
+    def test_a_few_decoded_ones_do_not_count_as_a_download(self):
+        self.keep({3: orbit(NOW, 0)}, 60)
+        self.ahead()
+        self.assertEqual(self.asked, ["wlan0"])
+
+    def test_older_ones_stay_for_the_search_order(self):
+        self.keep({30: orbit(NOW - 86400, 0)}, 86400)
+        self.ahead()
+        self.assertEqual(len(d.load_orbits(self.path, NOW, d.SKY_AGE)), 25)
+
+    def test_a_failure_changes_nothing(self):
+        self.keep({30: orbit(NOW - 86400, 0)}, 86400)
+        before = pathlib.Path(self.path).read_bytes()
+        self.assertIn("no route", self.ahead(got=OSError("no route")))
+        self.assertIn("no orbits", self.ahead(got={}))
+        self.assertEqual(pathlib.Path(self.path).read_bytes(), before)
+
+    def test_screen(self):
+        for n, (panel, text) in enumerate((("card0-DSI-1", "On"), ("card0-DSI-1", "Off"), ("card0-HDMI-A-1", "On"))):
+            (self.root / str(n) / panel).mkdir(parents=True)
+            (self.root / str(n) / panel / "dpms").write_text(text + "\n")
+        self.assertEqual([d.screen_on(str(self.root / n)) for n in "0123"], [True, False, False, False])
+
+    def test_wifi_is_a_wireless_interface_with_a_default_route(self):
+        for name in ("wlan0", "wwan0", "usb0"):
+            (self.root / "net" / name).mkdir(parents=True)
+        (self.root / "net/wlan0/phy80211").mkdir()
+        head = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n"
+        def route(name, to="00000000", mask="00000000", flags="0003"):
+            return "%s\t%s\t0100A8C0\t%s\t0\t0\t1024\t%s\t0\t0\t0\n" % (name, to, flags, mask)
+        for text, want in (("", None), (route("wwan0"), None), (route("wwan0") + route("wlan0"), "wlan0"),
+                           (route("wwan0") + route("wlan0", "0000A8C0", "00FFFFFF"), None)):
+            (self.root / "route").write_text(head + text)
+            self.assertEqual(d.wifi(str(self.root / "route"), str(self.root / "net")), want)
+
+    def test_the_download_stays_on_the_interface(self):
+        orbits = constellation(time.time())
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(rinex(orbits).encode())
+
+            def log_message(self, *_):
+                pass
+        server = http.server.HTTPServer(("127.0.0.1", 0), Server)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        url = "http://127.0.0.1:%d/" % server.server_port
+        self.assertEqual(len(d.download_orbits(url, time.time(), "lo")), 24)
+        with self.assertRaises(OSError):
+            d.download_orbits(url, time.time(), "nothing0")
+
+
 def scramble(data):
     return bytes((((b ^ 0x59) << 3 | (b ^ 0x59) >> 5) & 0xFF) for b in data)
 
@@ -188,11 +296,12 @@ def rinex(orbits):
 class Live(unittest.TestCase):
     """The whole daemon against a made-up device."""
 
-    def run_daemon(self, place, orbits, report, download=None):
+    def run_daemon(self, place, orbits, report, download=None, age=0):
         """Returns (the search lists sent, the output, the kept place, the kept orbits)."""
         with tempfile.TemporaryDirectory() as home:
             files = {n: os.path.join(home, n) for n in ("nmea", "sock", "orbits", "place")}
             d.save_orbits(files["orbits"], orbits)
+            os.utime(files["orbits"], (time.time() - age,) * 2)
             if place:
                 d.save_place(files["place"], place)
             with open(os.path.join(home, "rinex"), "w") as f:
@@ -236,6 +345,10 @@ class Live(unittest.TestCase):
         _, out, _, kept = self.run_daemon(PLACE, old, None, {30: orbit(time.time(), 0)})
         self.assertIn("1 orbits downloaded, 1 used", out)
         self.assertEqual(sorted(map(int, kept)), sorted([*old, 30]))
+
+    def test_no_download_while_the_kept_orbits_are_good(self):
+        _, out, _, _ = self.run_daemon(PLACE, constellation(time.time()), None, {30: orbit(time.time(), 0)}, 3500)
+        self.assertNotIn("downloaded", out)
 
     def test_a_first_fix_is_kept_roughly_and_never_told(self):
         orbits = constellation(time.time())
