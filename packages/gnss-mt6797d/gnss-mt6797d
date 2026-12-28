@@ -374,8 +374,8 @@ def load_orbits(path, now, age=ORBIT_AGE):
 
 
 def rinex_orbits(text, now):
-    """Healthy GPS ephemerides from RINEX 3 navigation text, the one nearest now for each
-    satellite, in the decoder's form; only those fresh at now."""
+    """Healthy GPS ephemerides from RINEX 3 navigation text, in the decoder's form: of those
+    fresh at now, the newest for each satellite, which can be used the longest."""
     def num(field):
         return float(field.replace("D", "E")) if field.strip() else 0.0
     lines = text.splitlines()
@@ -408,9 +408,9 @@ def rinex_orbits(text, now):
                  omd=omd, idot=idot)
         if health or not fresh(e, now) or not 1 <= sv <= 32:
             continue
-        age = abs(gps_seconds(now) - (e["week"] * 604800 + e["toe"]))
-        if sv not in found or age < found[sv][0]:
-            found[sv] = (age, e)
+        since = e["week"] * 604800 + e["toe"]
+        if sv not in found or since > found[sv][0]:
+            found[sv] = (since, e)
     return {sv: e for sv, (_, e) in found.items()}
 
 

@@ -234,6 +234,12 @@ class Ahead(unittest.TestCase):
             (self.root / "route").write_text(head + text)
             self.assertEqual(d.wifi(str(self.root / "route"), str(self.root / "net")), want)
 
+    def test_of_two_usable_orbits_the_one_that_lasts_longer(self):
+        nearest, newest, tomorrow = orbit(NOW - 1800, 0), orbit(NOW + 5400, 0), orbit(NOW + 86400, 0)
+        for order in ((nearest, newest, tomorrow), (tomorrow, newest, nearest)):
+            text = rinex({9: order[0]}) + "".join(rinex({9: e}).split("HEADER\n")[1] for e in order[1:])
+            self.assertEqual(d.rinex_orbits(text, NOW)[9]["toe"], newest["toe"])
+
     def test_the_download_stays_on_the_interface(self):
         orbits = constellation(time.time())
 
