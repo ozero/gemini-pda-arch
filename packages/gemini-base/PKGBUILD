@@ -4,7 +4,7 @@
 # the MD1 calibration loader here, so each file has one copy in the repository.
 pkgname=gemini-base
 pkgver=98
-pkgrel=1.2
+pkgrel=1.3
 pkgdesc='Gemini PDA boot-time setup: modules, audio, display, Wi-Fi country, first boot, Umbriel and Noctalia session'
 arch=('aarch64')
 url='https://github.com/ixoo/gemini-pda-arch'
