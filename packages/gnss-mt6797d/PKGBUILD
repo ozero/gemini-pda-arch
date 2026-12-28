@@ -7,7 +7,7 @@
 # The GPS stays off until switched on from Noctalia's GPS tile or indicator (the
 # gemini/gnss plugin), which a polkit rule allows for the active local session only.
 pkgname=gnss-mt6797d
-pkgver=4
+pkgver=5
 pkgrel=1
 pkgdesc='Gemini PDA GNSS: runs the MT6797 GNSS DSP and publishes NMEA for gpsd'
 arch=('any')
