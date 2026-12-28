@@ -1,0 +1,58 @@
+
+// The Japanese Gemini as its keys are printed, for typing letters: kana come from an input
+// method, not from the keyboard. Gemian's "jp" starts in kana and is kept as "jp_kana";
+// PKGBUILD appends this file to Gemian's symbols. Kana printed on the keys are left out.
+// Levels: plain, Shift, Fn, Shift+Fn. F1 to F6, F9 and F10 are not printed; they are where
+// Gemian has them. 7 and 8 have the braces there, so there is no F7 or F8.
+partial alphanumeric_keys modifier_keys
+xkb_symbols "jp" {
+    include "planet_vndr/gemini(modifiers)"
+    include "planet_vndr/gemini(common_keys)"
+
+    name[Group1]="Gemini Japanese";
+
+    key <AE01>  { [         1,      exclam,          bar,         F1 ] };
+    key <AE02>  { [         2,    quotedbl,        grave,         F2 ] };
+    key <AE03>  { [         3,  numbersign,    backslash,         F3 ] };
+    key <AE04>  { [         4,      dollar,          yen,         F4 ] };
+    key <AE05>  { [         5,     percent,         less,         F5 ] };
+    key <AE06>  { [         6,   ampersand,      greater,         F6 ] };
+    key <AE07>  { [         7,  apostrophe,  bracketleft,  braceleft ] };
+    key <AE08>  { [         8,   parenleft, bracketright, braceright ] };
+    key <AE09>  { [         9,  parenright,     NoSymbol,         F9 ] };
+    key <AE10>  { [         0,  asciitilde,     NoSymbol,        F10 ] };
+
+    key <AD01>  { [         q,           Q, Zenkaku_Hankaku ] };
+    key <AD02>  { [         w,           W, XF86AudioPrev ] };
+    key <AD03>  { [         e,           E, XF86AudioNext ] };
+    key <AD04>  { [         r,           R, Print ] };
+    key <AD05>  { [         t,           T, XF86AudioMicMute ] };
+    key <AD06>  { [         y,           Y, slash ] };
+    key <AD07>  { [         u,           U ] };
+    key <AD08>  { [         i,           I, equal ] };
+    key <AD09>  { [         o,           O ] };
+    key <AD10>  { [         p,           P ] };
+
+    key <AC01>  { [         a,           A, XF86TaskPane ] };
+    key <AC02>  { [         s,           S, XF86AudioPlay ] };
+    key <AC03>  { [         d,           D, XF86TopMenu ] };
+    key <AC04>  { [         f,           F, XF86UWB ] };
+    key <AC05>  { [         g,           G, U263A ] };
+    key <AC06>  { [         h,           H, underscore ] };
+    key <AC07>  { [         j,           J, at ] };
+    key <AC08>  { [         k,           K, question ] };
+    key <AC09>  { [         l,           L, semicolon ] };
+    key <AC11>  { [     colon,    asterisk, XF86Option ] };
+
+    key <AB01>  { [         z,           Z, asciicircum ] };
+    key <AB02>  { [         x,           X ] };
+    key <AB03>  { [         c,           C, XF86AudioLowerVolume ] };
+    key <AB04>  { [         v,           V, XF86AudioRaiseVolume ] };
+    key <AB05>  { [         b,           B, XF86MonBrightnessDown ] };
+    key <AB06>  { [         n,           N, XF86MonBrightnessUp ] };
+    key <AB07>  { [         m,           M ] };
+    key <AB09>  { [    period,        plus ] };
+    key <AB08>  { [     comma,       minus, Hiragana_Katakana ] };
+
+    key <LALT>  { [     Alt_L,       Alt_L, Eisu_toggle ] };
+};
