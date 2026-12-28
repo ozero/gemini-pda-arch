@@ -1,0 +1,29 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# The input method's state, for Noctalia's bar (the gemini/input-method plugin): "on", "off", or
+# "none" while fcitx5 does not run. One line at the start, and one for each change.
+# It sleeps until D-Bus has a signal: fcitx5 announces a new tray icon when the state changes,
+# and the bus announces fcitx5's own start and end. dbus-monitor's first lines, about itself,
+# give the state at the start.
+last=
+tell() {
+    [ "$1" = "$last" ] || echo "$1"
+    last=$1
+}
+
+dbus-monitor --session \
+    "type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'" \
+    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.fcitx.Fcitx5'" |
+    {
+        while read -r kind _; do
+            [ "$kind" = signal ] || continue
+            # Without --auto-start=no, asking would start an fcitx5 the user has ended.
+            case $(busctl --user --auto-start=no --timeout=2 call org.fcitx.Fcitx5 /controller \
+                org.fcitx.Fcitx.Controller1 State 2>/dev/null) in
+            'i 2') tell on ;;
+            'i 0' | 'i 1') tell off ;;
+            *) tell none ;;
+            esac
+        done
+        tell none
+    }
