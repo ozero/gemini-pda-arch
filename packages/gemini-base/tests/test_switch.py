@@ -114,6 +114,31 @@ class On(Case):
         self.assertEqual(self.at.auth, 1)
         self.assertNotIn("legacy", self.config())
 
+    def test_legacy_does_not_win_over_the_sim(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"apn": "uqmobile.jp"}))
+        self.off(POVO)
+        self.assertEqual(m.switch_on()["apn"], "povo.jp")
+        self.assertFalse([cmd for cmd in self.at.log if "uqmobile" in cmd])
+
+    def test_on_with_a_modem_that_stopped_answering(self):
+        m.switch_on()
+        m.write_state("failed", "Rakuten", reason="modem")
+        self.at.log.clear()
+        self.assertEqual(m.switch_on()["result"], "connected")
+        self.assertIn("AT+CFUN=0", self.at.log)
+
+    def test_what_an_earlier_connection_left_is_removed(self):
+        self.up = True
+        self.off(IIJ_A)
+        m.switch_on()
+        self.assertFalse(self.up)
+        self.assertLess(self.at.index("teardown"), self.at.index("AT+CFUN=1"))
+
+    def test_an_unexpected_error_leaves_the_radio_off(self):
+        with mock.patch.object(m, "attach", side_effect=KeyError("x")), self.assertRaises(KeyError):
+            m.switch_on()
+        self.assertFalse(self.at.radio)
+
     def test_legacy_of_another_carrier_is_not_used(self):
         m.PROFILE.write_text(json.dumps(V1))
         self.off(IIJ_A)
@@ -214,6 +239,13 @@ class Use(Case):
         self.assertEqual([cmd.split(",")[1] for cmd in self.at.sent("AT+CGAUTH=0")], ["2", "1"])
         self.assertEqual([s["auth"] for s in self.config()["sims"].values()], [1])
 
+    def test_the_sim_is_checked_before_pap(self):
+        # The third start of the radio, for PAP, finds another card.
+        self.off(IIJ_D, IIJ_D, IIJ_A, registers=lambda apn, auth: False)
+        result = self.choose()
+        got = m.switch_use({"sim": result["sim"]} | result["candidates"][0])
+        self.assertEqual((got["reason"], len(self.at.sent("AT+CGAUTH=0"))), ("changed", 1))
+
     def test_one_login_type_is_tried_once(self):
         self.off(IIJ_D, registers=lambda apn, auth: False)
         m.switch_use({"sim": self.choose()["sim"]} | OWN)
@@ -244,6 +276,28 @@ class ListAndForget(Case):
         self.assertFalse(self.at.radio)
         self.assertEqual((self.state()["state"], self.config()["auto"]), ("off", False))
 
+    def test_list_that_fails_while_off_stays_off(self):
+        for card, reason in ((None, "no-sim"), ("PIN", "pin")):
+            m.switch_on()
+            m.switch_off()
+            self.off(card)
+            self.assertEqual(m.switch_list()["reason"], reason)
+            self.assertEqual(self.state()["state"], "off")
+            self.off(RAKUTEN)
+
+    def test_list_that_fails_while_connected_keeps_the_state(self):
+        m.switch_on()
+        self.at.command = mock.Mock(side_effect=m.ATError("AT+CRSM: timeout after 5s"))
+        self.assertEqual(m.switch_list()["reason"], "modem")
+        self.assertEqual((self.up, self.state()["state"]), (True, "connected"))
+
+    def test_list_gives_way(self):
+        seen = []
+        with mock.patch.object(m, "start_sim", lambda at, stop_check=None: seen.append(stop_check)), \
+                mock.patch.object(m, "read_sim", side_effect=m.NoSim("x")):
+            m.switch_list()
+        self.assertEqual(seen, [m.wanted])
+
     def test_forget(self):
         m.switch_on()
         self.assertEqual(m.switch_forget(), {"result": "forgotten"})
@@ -260,6 +314,17 @@ class Off(Case):
         self.assertEqual(self.state(), {"state": "off", "bars": None, "operator": "Rakuten", "reason": ""})
 
     def test_off_interrupts_on(self):
+        self.interrupt(m.switch_on)
+
+    def test_off_interrupts_the_service(self):
+        m.PROFILE.write_text(json.dumps(V1))
+
+        def on():
+            m.daemon_step(m.Memory())
+            return {"reason": "interrupted"}
+        self.interrupt(on)
+
+    def interrupt(self, on):
         trying = threading.Event()
 
         def registers(apn, auth):
@@ -269,8 +334,17 @@ class Off(Case):
                 time.sleep(0.005)
             return False
         self.off(RAKUTEN, registers=registers)
+        self.written = []
+        real = m.write_state
+
+        def write(state, operator="", bars=None, reason=""):
+            self.written.append((state, reason))
+            real(state, operator, bars, reason)
+        patch = mock.patch.object(m, "write_state", write)
+        patch.start()
+        self.addCleanup(patch.stop)
         results = []
-        thread = threading.Thread(target=lambda: results.append(m.switch_on()))
+        thread = threading.Thread(target=lambda: results.append(on()))
         thread.start()
         self.assertTrue(trying.wait(5))
         begin = time.monotonic()
@@ -278,6 +352,7 @@ class Off(Case):
         self.assertLess(time.monotonic() - begin, 5)
         thread.join(5)
         self.assertEqual(results[0]["reason"], "interrupted")
+        self.assertNotIn(("failed", "interrupted"), self.written)
         self.assertEqual((self.state()["state"], self.config()["auto"], self.at.radio), ("off", False, False))
 
     def test_a_modem_that_does_not_answer(self):
@@ -320,12 +395,61 @@ class Daemon(Case):
         self.step(15)
         self.assertEqual((self.state()["state"], len(self.at.sent("AT+CFUN=1"))), ("choose", 1))
 
+    def test_pin_is_not_tried_again(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off("PIN")
+        self.step(20)
+        self.assertEqual((self.state()["reason"], len(self.at.sent("AT+CFUN=1"))), ("pin", 1))
+
+    def test_a_wrong_clock_does_not_end_the_wait(self):
+        for card in (IIJ_A, "PIN"):
+            m.PROFILE.write_text(json.dumps(V1))
+            m.STATE.unlink(missing_ok=True)
+            self.memory = m.Memory()
+            self.off(card)
+            with mock.patch.object(m, "save_settings", lambda data: None):
+                os.utime(m.PROFILE, (4e9, 4e9))  # saved before the clock was set back
+                self.step(20)
+            self.assertEqual(len(self.at.sent("AT+CFUN=1")), 1)
+
+    def test_a_choice_after_the_switch_asked_is_waited_for(self):
+        self.off(IIJ_A)
+        m.switch_on()
+        os.utime(m.PROFILE, (4e9, 4e9))
+        self.at.log.clear()
+        self.step(20)
+        self.assertEqual(self.at.log, [])
+
+    def test_a_modem_that_stops_answering_is_shown(self):
+        m.switch_on()
+        self.at.command = mock.Mock(side_effect=m.ATError("AT+CEREG?: timeout after 5s"))
+        self.step(5)
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("failed", "modem"))
+        del self.at.command
+        self.step(4)
+        self.assertEqual(self.state()["state"], "connected")
+
+    def test_settings_are_read_under_the_lock(self):
+        # Read before it, an "off" in between would be undone.
+        free = []
+        real = m.modem_store.load
+
+        def load(path):
+            with contextlib.suppress(BlockingIOError), m.Lock(blocking=False):
+                free.append(path)
+            return real(path)
+        with mock.patch.object(m.modem_store, "load", load):
+            self.step(2)
+            m.switch_on()
+            self.step(2)
+        self.assertEqual(free, [])
+
     def test_a_choice_by_the_user_ends_the_wait(self):
         m.PROFILE.write_text(json.dumps(V1))
         self.off(IIJ_A)
         self.step()
         self.at.log.clear()
-        os.utime(m.PROFILE, ns=(m.STATE.stat().st_mtime_ns + 10**9,) * 2)
+        os.utime(m.PROFILE, ns=(m.PROFILE.stat().st_mtime_ns + 10**9,) * 2)
         self.step()
         self.assertEqual(len(self.at.sent("AT+CFUN=1")), 1)
 

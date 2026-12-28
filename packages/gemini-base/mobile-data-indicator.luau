@@ -38,12 +38,11 @@ function update()
 end
 
 function onClick()
-  -- A second window ends at once: the page is only open one time.
-  noctalia.runAsync({ "foot", "--app-id=gemini-mobile-data", "gemini", "modem", "setup" }, function(result)
-    if result.exitCode ~= 0 then
-      noctalia.notify("Mobile data", "The page could not be opened.")
-    end
-  end)
+  -- Without a callback: with one, Noctalia ends the command after 5 seconds. A second window
+  -- ends at once by itself, so the page is only open one time.
+  if not noctalia.runAsync({ "foot", "--app-id=gemini-mobile-data", "gemini", "modem", "setup" }) then
+    noctalia.notify("Mobile data", "The page could not be opened.")
+  end
 end
 
 render()

@@ -71,6 +71,9 @@ class Store(unittest.TestCase):
         for raw in (b"", b"{", b"[]", b'{"version": 3}', b'{"version": 2, "sims": []}', b"\xff\xfe",
                     b'{"version": 2, "auto": true, "salt": "", "last": "", "sims": {}}',
                     b'{"version": 2, "auto": true, "salt": "00", "last": "", "sims": {"a": {"apn": 1}}}',
+                    b'{"version": 2, "auto": true, "salt": "00", "last": "", "sims": {"a": {"apn": "x"}}}',
+                    b'{"version": 2, "auto": true, "salt": "00", "last": "", "sims": {"a": {"label": "x", '
+                    b'"apn": "x", "auth": true, "user": "", "password": ""}}}',
                     b'{"apn": 5}'):
             self.p.write_bytes(raw)
             with self.assertRaises(StoreError, msg=raw):

@@ -19,7 +19,13 @@ class StoreError(RuntimeError):
     pass
 
 
+def _is_complete(value) -> bool:
+    return (isinstance(value, dict) and type(value.get("auth")) is int and value["auth"] in (0, 1, 2, 3)
+            and all(isinstance(value.get(key), str) for key in ("label", "apn", "user", "password")))
+
+
 def _is_profile(value) -> bool:
+    """The one profile from before, where only the APN had to be there."""
     return (isinstance(value, dict) and isinstance(value.get("apn"), str)
             and value.get("auth", 0) in (0, 1, 2, 3)
             and all(isinstance(value.get(key, ""), str) for key in ("label", "user", "password", "erat")))
@@ -43,7 +49,7 @@ def load(path: Path) -> dict:
                 "last": "", "sims": {}, "legacy": data, "new": True}
     try:
         valid = (data["version"] == 2 and isinstance(data["auto"], bool) and isinstance(data["last"], str)
-                 and len(bytes.fromhex(data["salt"])) > 0 and all(map(_is_profile, data["sims"].values()))
+                 and len(bytes.fromhex(data["salt"])) > 0 and all(map(_is_complete, data["sims"].values()))
                  and ("legacy" not in data or _is_profile(data["legacy"])))
     except (KeyError, TypeError, ValueError, AttributeError):
         valid = False

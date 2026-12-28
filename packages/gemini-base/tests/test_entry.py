@@ -76,6 +76,20 @@ class Entry(Case):
         self.assertEqual([s["apn"] for s in self.config()["sims"].values()], ["rakuten.jp"])
         self.assertEqual(self.state()["state"], "connected")
 
+    def test_the_service_runs_after_on_and_use(self):
+        started = mock.Mock()
+        with mock.patch.object(m, "enable_daemon", started):
+            for word, count in (("list", 0), ("off", 0), ("on", 1)):
+                self.main(word)
+                self.assertEqual(started.call_count, count, word)
+            sim = json.loads(self.main("list")[1])["sim"]
+            self.main("use", stdin=json.dumps(GOOD | {"sim": sim}).encode())
+        self.assertEqual(started.call_count, 2)
+
+    def test_the_users_path_is_not_used(self):
+        text = (BASE / "modem-switch").read_text()
+        self.assertLess(text.index("\nPATH=/usr/bin\nexport PATH\n"), text.index("\nexec "))
+
     def test_the_switch_script_calls_this(self):
         text = (BASE / "modem-switch").read_text()
         self.assertTrue(re.search(r'^exec /usr/bin/python3 -E -s -B /usr/lib/gemini/mt6797-modem\.py switch "\$1"$',

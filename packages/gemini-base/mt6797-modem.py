@@ -171,8 +171,8 @@ class WwanAT:
 
 
 def check_at_string(name: str, value: str) -> str:
-    if any(ch in value for ch in ('"', "\r", "\n", "\0")):
-        raise ModemError(f"{name}: quote/control characters are not allowed")
+    if not value.isascii() or not value.isprintable() or '"' in value:
+        raise ModemError(f"{name}: only printable ASCII without quotes is allowed")
     return value
 
 
@@ -283,21 +283,26 @@ def resolved_active() -> bool:
         return False
 
 
+def run_checked(*command: str) -> None:
+    """Run COMMAND. Its error has no arguments: they hold the address, and errors are logged."""
+    if subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+        raise ModemError(f"{command[0]} {command[1]}: failed")
+
+
 def configure_interface(ipv4: str, dns: list[str]) -> None:
-    subprocess.run(["ip", "link", "set", "dev", IFNAME, "up"], check=True)
+    run_checked("ip", "link", "set", "dev", IFNAME, "up")
     for old in iface_ipv4():
         if old != ipv4:
             subprocess.run(["ip", "addr", "del", f"{old}/32", "dev", IFNAME],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    subprocess.run(["ip", "addr", "replace", f"{ipv4}/32", "dev", IFNAME], check=True)
-    subprocess.run(["ip", "route", "replace", "default", "dev", IFNAME,
-                    "metric", ROUTE_METRIC], check=True)
+    run_checked("ip", "addr", "replace", f"{ipv4}/32", "dev", IFNAME)
+    run_checked("ip", "route", "replace", "default", "dev", IFNAME, "metric", ROUTE_METRIC)
     if not dns:
         return
     if resolved_active():
-        subprocess.run(["resolvectl", "dns", IFNAME, *dns], check=True)
+        run_checked("resolvectl", "dns", IFNAME, *dns)
         # Not the domain "~.": it would send every query over 4G even with Wi-Fi up.
-        subprocess.run(["resolvectl", "default-route", IFNAME, "yes"], check=True)
+        run_checked("resolvectl", "default-route", IFNAME, "yes")
     else:
         with RESOLV_CONF.open("w", encoding="ascii") as f:
             f.write(f"# Written by gemini modem ({IFNAME})\n")
@@ -543,7 +548,8 @@ def find_settings(data: dict, sim: Sim, carriers: Carriers) -> tuple[dict | None
     """What to connect a SIM with that is not known yet, or None when the user has to choose;
     and the choices."""
     chosen, candidates = carriers.decide(sim.plmn, sim.gid1, sim.spn)
-    return modem_store.take_legacy(data, candidates) or chosen, candidates
+    fitting = [chosen] if chosen else candidates
+    return modem_store.take_legacy(data, fitting) or chosen, candidates
 
 
 def to_choose(key: str, sim: Sim, candidates: list) -> dict:
@@ -617,7 +623,7 @@ def connect_sim(request: dict | None = None, timeout: float = 90.0, erat: str | 
         except modem_store.StoreError as error:
             progress(f"connected, but the settings were not saved: {error}")
         return {"result": "connected", "operator": settings["label"], "apn": apn}
-    except (OSError, ModemError, subprocess.CalledProcessError) as error:
+    except Exception as error:
         error.details = {"apn": apn, "bars": bars}
         with contextlib.suppress(OSError, ModemError):
             radio_off(at)
@@ -632,9 +638,11 @@ FAILURES = (OSError, ModemError, modem_store.StoreError, subprocess.CalledProces
 
 
 def failed(error: Exception) -> dict:
-    """The result for ERROR, also told to the bar."""
+    """The result for ERROR, also told to the bar, unless mobile data is as it was before."""
     reason = next((name for kind, name in REASONS if isinstance(error, kind)), "modem")
-    if reason == "no-sim":
+    if getattr(error, "unchanged", False):
+        pass
+    elif reason == "no-sim":
         write_state("no-sim")
     elif reason != "interrupted":  # whoever interrupted writes the state
         write_state("failed", reason=reason)
@@ -667,7 +675,7 @@ def switch_on(progress=quiet, timeout: float = 90.0) -> dict:
     def action():
         data = modem_store.load(PROFILE)
         last = modem_store.recall(data, data["last"])
-        if data["auto"] and last and is_connected():
+        if data["auto"] and last and is_connected() and read_state().get("state") == "connected":
             return {"result": "connected", "operator": last["label"], "apn": last["apn"]}
         return connect_sim(timeout=timeout, progress=progress, stop_check=wanted)
     return switch(action)
@@ -695,6 +703,9 @@ def switch_list() -> dict:
             if not (connected or settings or modem_store.recall(data, key)) and data["auto"]:
                 write_state("choose", name_of(sim))
             return to_choose(key, sim, candidates)
+        except FAILURES as error:
+            error.unchanged = connected or not data["auto"]
+            raise
         finally:
             try:
                 if not connected:
@@ -882,8 +893,15 @@ class Memory:
     radio_checked: bool = False
     bars_at: float = 0.0
     misses: int = 0
-    failure: int = 0     # the state file's time of the last failure seen,
-    retry_at: float = 0.0  # and when to try again after it
+    # The last failure: the times of the state file and the settings then, to see whether
+    # either changed since (not which is newer: the clock can be wrong), and when to try again.
+    failure: int = 0
+    settings: int = 0
+    retry_at: float = 0.0
+
+    def failed(self) -> None:
+        self.failure, self.settings = changed_at(STATE), changed_at(PROFILE)
+        self.retry_at = time.monotonic() + 60
 
 
 def changed_at(path: Path) -> int:
@@ -937,50 +955,55 @@ def daemon_step(memory: Memory, stop_check=lambda: False) -> float | None:
         return 5
     memory.port_seen = True
     try:
-        data = modem_store.load(PROFILE)
-    except modem_store.StoreError as error:
-        if read_state().get("reason") != "config":
-            log(str(error))
-            write_state("failed", reason="config")
-        return 10
-    try:
         with Lock(blocking=False):
-            if not data["auto"]:
-                if not memory.radio_checked:
-                    at = open_port()
-                    try:
-                        if not re.search(r"\+CFUN:\s*0", at.require("AT+CFUN?")):
-                            radio_off(at)
-                    finally:
-                        at.close()
-                    write_state("off", modem_store.last_label(data))
-                    memory.radio_checked = True
+            try:
+                return with_modem(memory, now, stop_check)
+            except FAILURES as error:
+                if read_state().get("reason") != "config":  # said once
+                    log(f"failed: {error}")
+                failed(error)
+                memory.failed()
                 return 10
-            memory.radio_checked = False
-            if is_connected():
-                if now >= memory.bars_at:
-                    memory.bars_at = now + 30
-                    watch_connection(memory, modem_store.last_label(data))
-                return 10
-            # The switch command writes the state file too, so its results count here.
-            state, written = read_state(), changed_at(STATE)
-            if state.get("state") == "choose" or state.get("reason") == "pin":
-                if written >= changed_at(PROFILE):
-                    return 10
-            elif state.get("state") in ("failed", "no-sim"):
-                if written != memory.failure:
-                    memory.failure, memory.retry_at = written, now + 60
-                if now < memory.retry_at:
-                    return 5
-            log("connecting")
-            result = connect_sim(progress=log, stop_check=lambda: stop_check() or wanted())
-            memory.bars_at = time.monotonic() + 30
-            log(f"{result['result']}: {result['operator']}")
     except BlockingIOError:
         return 5
-    except FAILURES as error:
-        log(f"failed: {error}")
-        failed(error)
+
+
+def with_modem(memory: Memory, now: float, stop_check) -> float:
+    """The part of daemon_step() under the lock."""
+    data = modem_store.load(PROFILE)
+    if not data["auto"]:
+        if not memory.radio_checked:
+            at = open_port()
+            try:
+                if not re.search(r"\+CFUN:\s*0", at.require("AT+CFUN?")):
+                    radio_off(at)
+            finally:
+                at.close()
+            write_state("off", modem_store.last_label(data))
+            memory.radio_checked = True
+        return 10
+    memory.radio_checked = False
+    if is_connected():
+        if now >= memory.bars_at:
+            memory.bars_at = now + 30
+            watch_connection(memory, modem_store.last_label(data))
+        return 10
+    # The switch command writes the state file too, so its results count here.
+    state = read_state()
+    waiting = state.get("state") == "choose" or state.get("reason") == "pin"
+    if waiting or state.get("state") in ("failed", "no-sim"):
+        if changed_at(STATE) != memory.failure:
+            memory.failed()
+        if waiting and changed_at(PROFILE) == memory.settings:
+            return 10
+        if not waiting and now < memory.retry_at:
+            return 5
+    log("connecting")
+    result = connect_sim(progress=log, stop_check=lambda: stop_check() or wanted())
+    if result["result"] == "choose":
+        memory.failed()
+    memory.bars_at = time.monotonic() + 30
+    log(f"{result['result']}: {result['operator']}")
     return 10
 
 

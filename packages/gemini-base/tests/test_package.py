@@ -47,7 +47,13 @@ class Package(unittest.TestCase):
         self.assertEqual(states, {"off", "connecting", "connected", "failed", "choose", "no-sim"})
         for state in states:
             self.assertRegex(script, rf'(\["{state}"\]|\b{state}\b) = \{{')
-        self.assertIn('"foot", "--app-id=gemini-mobile-data", "gemini", "modem", "setup"', script)
+
+    def test_the_page_is_not_ended_by_noctalia(self):
+        # With a callback, Noctalia kills the command after 5 s, and after 60 s at most.
+        script = (BASE / "mobile-data-indicator.luau").read_text()
+        self.assertEqual(script.count("runAsync("), 1)
+        self.assertIn('noctalia.runAsync({ "foot", "--app-id=gemini-mobile-data", "gemini", "modem", "setup" })',
+                      script)
 
 
 if __name__ == "__main__":

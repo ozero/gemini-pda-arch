@@ -15,4 +15,7 @@ on | use | off | list | forget) ;;
 	exit 2
 	;;
 esac
+# sudo usually sets its own path, but this must not depend on it.
+PATH=/usr/bin
+export PATH
 exec /usr/bin/python3 -E -s -B /usr/lib/gemini/mt6797-modem.py switch "$1"

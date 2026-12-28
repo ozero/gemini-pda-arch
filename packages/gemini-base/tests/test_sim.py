@@ -98,9 +98,15 @@ class Attach(Case):
 
     def test_quotes_never_reach_the_modem(self):
         for key in ("apn", "user", "password"):
+            for value in ('x"\r\nAT+CFUN=1,1', "x\x1b", "é"):
+                at = FakeAT([RAKUTEN])
+                with self.assertRaises(m.ModemError):
+                    m.attach(at, PROFILE | {key: value}, "3,4", 90, lambda line: None)
+                self.assertEqual(at.log, [])
+        for erat in ("", "3,4\r\nAT+CFUN=1,1", "x"):
             at = FakeAT([RAKUTEN])
             with self.assertRaises(m.ModemError):
-                m.attach(at, PROFILE | {key: 'x"\r\nAT+CFUN=1,1'}, "3,4", 90, lambda line: None)
+                m.attach(at, PROFILE, erat, 90, lambda line: None)
             self.assertEqual(at.log, [])
 
     def test_bars(self):
@@ -109,6 +115,20 @@ class Attach(Case):
                             (0, 1), (255, None)):
             at.rsrp = value
             self.assertEqual(m.signal_bars(at), bars, value)
+
+
+class InterfaceErrors(unittest.TestCase):
+    def test_a_failing_command_does_not_show_the_address(self):
+        real = m.subprocess.run
+        with mock.patch.object(m, "iface_ipv4", return_value=[]), \
+                mock.patch.object(m, "resolved_active", return_value=True):
+            for bad in ("addr", "dns"):
+                def run(command, **more):
+                    return real(["false" if bad in command else "true"], **more)
+                with mock.patch.object(m.subprocess, "run", run), self.assertRaises(m.ModemError) as caught:
+                    m.configure_interface(fake_at.IPV4, ["192.0.2.53"])
+                self.assertNotRegex(str(caught.exception), SECRETS)
+                self.assertNotIn("192.0.2.53", str(caught.exception))
 
 
 class PortErrors(unittest.TestCase):
