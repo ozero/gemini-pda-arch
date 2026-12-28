@@ -124,3 +124,10 @@ default_extent_fraction = 1.0
 [[window_rule]]
 match.app_id = "^dev.noctalia.Noctalia$"
 default_floating = true
+
+# The mobile data page, which the icon in the bar opens. A tiled window would come up behind
+# Noctalia's settings, which float over the whole screen, and the icon would seem dead.
+[[window_rule]]
+match.app_id = "^gemini-mobile-data$"
+default_floating = true
+default_floating_size_px = { width = 720, height = 360 }

@@ -55,6 +55,12 @@ class Package(unittest.TestCase):
         self.assertIn('noctalia.runAsync({ "foot", "--app-id=gemini-mobile-data", "gemini", "modem", "setup" })',
                       script)
 
+    def test_the_page_opens_above_other_windows(self):
+        # Noctalia's settings fill the screen as a floating window, and hide every tiled one.
+        config = tomllib.loads((BASE / "umbriel.toml").read_text())
+        rules = {rule["match"]["app_id"]: rule for rule in config["window_rule"]}
+        self.assertTrue(rules["^gemini-mobile-data$"]["default_floating"])
+
 
 if __name__ == "__main__":
     unittest.main()
