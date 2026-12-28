@@ -150,7 +150,7 @@ class Switch(Page):
 class Failures(Page):
     def test_failure_stays_open(self):
         for reason, words in {
-                "no-sim": "No SIM found. If you just put it in, restart the Gemini.",
+                "no-sim": "No SIM found. Put it in, then try again.",
                 "pin": "This SIM asks for a PIN, which is not supported here.",
                 "no-signal": "No connection after 90 s. Out of reach, or the wrong connection.",
                 "modem": "The modem does not answer. Restart the Gemini.",

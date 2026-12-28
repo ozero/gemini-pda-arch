@@ -22,7 +22,7 @@ STATE = os.environ.get("GEMINI_MOBILE_DATA_STATE", "/run/gemini/mobile-data.json
 SWITCH = ([os.environ["GEMINI_MODEM_SWITCH"]] if "GEMINI_MODEM_SWITCH" in os.environ
           else ["sudo", "-n", "/usr/lib/gemini/modem-switch"])
 FAILURES = {
-    "no-sim": "No SIM found. If you just put it in, restart the Gemini.",
+    "no-sim": "No SIM found. Put it in, then try again.",
     "pin": "This SIM asks for a PIN, which is not supported here.",
     "no-signal": "No connection after 90 s. Out of reach, or the wrong connection.",
     "modem": "The modem does not answer. Restart the Gemini.",

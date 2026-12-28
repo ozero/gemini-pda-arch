@@ -111,8 +111,8 @@ on or off, or to change its connection; `gemini modem setup` opens the same page
 
 Each time it goes on, the SIM is read again. A SIM that worked before gets its own settings back, and a SIM
 with only one possible connection is connected at once. For the others, choose your plan from the list, or enter
-the APN by hand. Nothing is ever tried with the settings of another SIM. After putting in another SIM, restart
-the Gemini. Off switches the radio off as well, and stays off after a restart.
+the APN by hand. Nothing is ever tried with the settings of another SIM. After putting in another SIM, switch
+mobile data off and on; no restart is needed. Off switches the radio off as well, and stays off after a restart.
 
 From a terminal or a script:
 
