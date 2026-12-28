@@ -8,11 +8,13 @@
 # monitor nothing.
 last=
 tell() {
-    [ "$1" = "$last" ] || echo "$1"
+    [ "$1" = "$last" ] || echo "$1" 2>/dev/null || exit
     last=$1
 }
 
-dbus-monitor --session \
+# Noctalia ignores SIGPIPE, which its children inherit. With it, and the exit above, both parts
+# end at the changes after Noctalia has gone.
+env --default-signal=PIPE dbus-monitor --session \
     "type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'" \
     "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.fcitx.Fcitx5'" |
     {

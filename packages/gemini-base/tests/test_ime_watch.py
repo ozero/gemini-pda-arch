@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """ime-watch: the input method's state as lines, one at the start and one for each change."""
 import os
+import signal
 import subprocess
 import tempfile
 import unittest
@@ -75,6 +76,29 @@ class ImeWatch(unittest.TestCase):
         # dbus-broker gives a monitor none of the bus's own signals when the rule names the sender.
         self.assertIn("interface='org.freedesktop.DBus'", rules[1])
         self.assertNotIn("sender=", rules[1])
+
+    def test_it_ends_after_its_reader(self):
+        # Noctalia ignores SIGPIPE, and so does what it starts; restarted, it left the old one behind.
+        with tempfile.TemporaryDirectory() as name:
+            fake = Path(name)
+            endless = "#!/bin/sh\nwhile :; do echo 'signal time=1'; sleep 0.05; done 2>/dev/null\n"
+            for tool, text in (("busctl", BUSCTL), ("dbus-monitor", endless)):
+                (fake / tool).write_text(text)
+                (fake / tool).chmod(0o755)
+            (fake / "replies").write_text("i 1\ni 2\n")
+            env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "FAKE": name}
+            watch = subprocess.Popen(["sh", BASE / "ime-watch"], env=env, stdout=subprocess.PIPE,
+                                     stderr=subprocess.DEVNULL, restore_signals=False, start_new_session=True)
+            try:
+                self.assertEqual(watch.stdout.readline(), b"off\n")
+                watch.stdout.close()
+                watch.wait(timeout=5)
+            finally:
+                try:
+                    os.killpg(watch.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                watch.wait()
 
 
 if __name__ == "__main__":
