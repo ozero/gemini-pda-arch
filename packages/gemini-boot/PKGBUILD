@@ -4,7 +4,7 @@
 # pkgver is the kernel's; pkgrel counts this project's images of it.
 pkgname=gemini-boot
 pkgver=7.3.8
-pkgrel=10.4
+pkgrel=10.5
 pkgdesc='Gemini PDA boot image: the kernel, its modules and the start of the card'
 arch=('any')
 url='https://github.com/ixoo/gemini-pda-arch'
