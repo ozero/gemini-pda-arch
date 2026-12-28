@@ -1,0 +1,394 @@
+#!/usr/bin/python3 -B
+# SPDX-License-Identifier: MIT
+# gemini-summary: Switch mobile data on or off and choose the SIM's connection
+# gemini-usage: gemini modem setup
+"""The mobile data page, for a terminal. The icon in the bar opens it in a window of its own.
+
+It runs as the user, and has modem-switch do the work through sudo. App is the page without the
+terminal: it takes keys, answers and the state file, and gives the lines to draw.
+"""
+import contextlib
+import curses
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import textwrap
+import threading
+import time
+
+STATE = os.environ.get("GEMINI_MOBILE_DATA_STATE", "/run/gemini/mobile-data.json")
+SWITCH = ([os.environ["GEMINI_MODEM_SWITCH"]] if "GEMINI_MODEM_SWITCH" in os.environ
+          else ["sudo", "-n", "/usr/lib/gemini/modem-switch"])
+FAILURES = {
+    "no-sim": "No SIM found. If you just put it in, restart the Gemini.",
+    "pin": "This SIM asks for a PIN, which is not supported here.",
+    "no-signal": "No connection after 90 s. Out of reach, or the wrong connection.",
+    "modem": "The modem does not answer. Restart the Gemini.",
+    "config": "Cannot read /etc/gemini/modem.json.",
+    "changed": "The SIM was changed. Try again.",
+    "interrupted": "Stopped by another switch.",
+}
+NAMES = {"no-sim": "no SIM", "choose": "no connection chosen", "failed": "not connected",
+         "connecting": "connecting"}
+LOGINS = ((0, "None"), (3, "PAP or CHAP"), (1, "PAP"), (2, "CHAP"))
+FIELDS = ("apn", "user", "password")
+LIMIT = 100
+
+
+def operator_code(plmn):
+    return f"{plmn[:3]}-{plmn[3:]}"
+
+
+class App:
+    """Pages: main, busy (a switch runs, ours or another window's), done, failed, choose, hand."""
+
+    def __init__(self, run, state, clock=time.monotonic):
+        self.run = run
+        self.state = state
+        self.clock = clock
+        self.done = False
+        self.index = 0
+        self.last = ("on", None)   # what "Try again" repeats
+        self.choice = None         # the last "choose" answer
+        self.search = ""
+        self.message = ""
+        self.details = []
+        self.page = "main"
+        if state.get("state") == "connecting":
+            self.wait(None, state.get("operator", ""))
+
+    # What happens
+
+    def show(self, page):
+        self.page, self.index = page, 0
+
+    def wait(self, word, name=""):
+        self.word, self.name, self.since = word, name, self.clock()
+        self.show("busy")
+
+    def start(self, word, request=None, name=""):
+        self.last = (word, request)
+        self.wait(word, name)
+        self.run(word, request)
+
+    def finish(self, message):
+        self.message, self.since = message, self.clock()
+        self.show("done")
+
+    def fail(self, reason, apn="", bars=None):
+        self.reason = reason if reason in FAILURES else "modem"
+        self.details = ([f"Tried: {apn}"] if apn else []) + ([f"Signal: {bars} of 5"] if bars else [])
+        self.show("failed")
+
+    def reply(self, result):
+        """The answer of the switch started last."""
+        kind = result.get("result") if isinstance(result, dict) else None
+        if kind == "connected":
+            self.finish(f"Connected: {result.get('operator', '')}")
+        elif kind == "off":
+            self.finish("Mobile data is off")
+        elif kind == "choose" and {"sim", "plmn", "candidates"} <= result.keys():
+            self.choice, self.search = result, ""
+            if result["candidates"]:
+                self.show("choose")
+            else:
+                self.by_hand()
+        elif kind == "failed":
+            self.fail(result.get("reason"), result.get("apn"), result.get("bars"))
+        else:
+            self.fail("modem")
+
+    def poll(self, state):
+        """The state file, read again. Called often, so the time is looked at here as well."""
+        self.state = state
+        kind = state.get("state")
+        if self.page == "done" and self.clock() - self.since >= 1:
+            self.done = True
+        elif self.page == "busy" and self.word in ("on", "use") and kind == "connecting":
+            self.name = self.name or state.get("operator", "")
+        elif self.page == "busy" and self.word is None and kind != "connecting":
+            if kind == "connected":
+                self.finish(f"Connected: {state.get('operator', '')}")
+            elif kind in ("failed", "no-sim"):
+                self.last = ("on", None)
+                self.fail(state.get("reason") or kind)
+            else:
+                self.show("main")
+        elif self.page == "main":
+            self.index = min(self.index, len(self.items()) - 1)
+
+    def by_hand(self):
+        self.values = dict.fromkeys(FIELDS, "")
+        self.login = None
+        self.show("hand")
+
+    def auth(self):
+        """The login type: "PAP or CHAP" as soon as there is a user, until one is chosen."""
+        return self.login if self.login is not None else (3 if self.values["user"] else 0)
+
+    # The lines to choose from, as (text, what Enter does)
+
+    def items(self):
+        change = ("Change connection", lambda: self.start("list"))
+        close = ("Close", self.close)
+        off = ("Turn off", lambda: self.start("off"))
+        if self.page == "main":
+            kind = self.state.get("state", "off")
+            first = {"off": [("Turn on", lambda: self.start("on"))], "connected": [off], "connecting": [off],
+                     "choose": [("Choose connection", lambda: self.start("list")), off]}
+            again = [("Try again", lambda: self.start("on")), off]
+            return first.get(kind, again) + ([] if kind == "choose" else [change]) + [close]
+        if self.page == "busy":
+            return ([off] if self.word != "off" else []) + [close]
+        if self.page == "done":
+            return [close]
+        if self.page == "failed":
+            return [("Try again", self.again), change, close]
+        if self.page == "choose":
+            return ([(self.row(c), lambda c=c: self.use(c)) for c in self.found()]
+                    + [("Enter it by hand", self.by_hand)])
+        shown = self.values | {"password": "*" * len(self.values["password"])}
+        return ([(f"{field.capitalize() if field != 'apn' else 'APN':<12}{shown[field]}", self.next)
+                 for field in FIELDS]
+                + [(f"{'Login type':<12}{dict(LOGINS)[self.auth()]}", self.turn), ("Connect", self.connect)])
+
+    def found(self):
+        word = self.search.casefold()
+        return [c for c in self.choice["candidates"]
+                if word in c["label"].casefold() or word in c["apn"].casefold()]
+
+    @staticmethod
+    def row(candidate):
+        return f"{candidate['label']:<32} {candidate['apn']}"
+
+    def again(self):
+        word, request = self.last
+        if self.reason == "changed":  # the choice was for the other SIM
+            word, request = "on", None
+        self.start(word, request, self.name if request else "")
+
+    def use(self, candidate):
+        self.start("use", {"sim": self.choice["sim"]} | candidate, candidate["label"] or candidate["apn"])
+
+    def connect(self):
+        if self.values["apn"]:
+            self.use({"label": "", "auth": self.auth()} | self.values)
+        else:
+            self.index = 0
+
+    def next(self):
+        self.index += 1
+
+    def turn(self, step=1):
+        order = [auth for auth, _ in LOGINS]
+        self.login = order[(order.index(self.auth()) + step) % len(order)]
+
+    def close(self):
+        self.done = True
+
+    # Keys: a name, or the character typed
+
+    def key(self, key):
+        count = len(self.items())
+        if key in ("UP", "DOWN", "TAB"):
+            self.index = (self.index + (-1 if key == "UP" else 1)) % count
+        elif key in ("PAGEUP", "PAGEDOWN"):
+            self.index = max(0, min(count - 1, self.index + (-8 if key == "PAGEUP" else 8)))
+        elif key == "ENTER":
+            self.items()[self.index][1]()
+        elif key == "ESC":
+            self.escape()
+        elif self.page == "choose":
+            self.edit_search(key)
+        elif self.page == "hand":
+            self.edit_field(key)
+
+    def escape(self):
+        if self.page == "choose" and self.search:
+            self.search, self.index = "", 0
+        elif self.page == "hand" and self.choice["candidates"]:
+            self.show("choose")
+        elif self.page in ("choose", "hand"):
+            self.show("main")
+        else:
+            self.close()
+
+    def edit_search(self, key):
+        if key == "BACKSPACE":
+            self.search, self.index = self.search[:-1], 0
+        elif len(key) == 1 and key.isprintable() and len(self.search) < LIMIT:
+            self.search, self.index = self.search + key, 0
+
+    def edit_field(self, key):
+        if self.index == len(FIELDS):
+            if key in ("LEFT", "RIGHT", " "):
+                self.turn(-1 if key == "LEFT" else 1)
+        elif self.index < len(FIELDS):
+            field = FIELDS[self.index]
+            if key == "BACKSPACE":
+                self.values[field] = self.values[field][:-1]
+            elif len(key) == 1 and "!" <= key <= "~" and key != '"' and len(self.values[field]) < LIMIT:
+                self.values[field] += key
+
+    # Drawing
+
+    def head(self):
+        """What stands above the lines to choose from."""
+        kind = self.state.get("state")
+        if self.page == "main":
+            name = self.state.get("operator", "")
+            head = [f"SIM: {name}" + (" (last used)" if kind == "off" else "")] if name else []
+            if kind == "connected" and self.state.get("bars"):
+                head.append(f"Signal: {self.state['bars']} of 5")
+            if kind in ("failed", "no-sim"):
+                head.append(FAILURES.get(self.state.get("reason") or kind, FAILURES["modem"]))
+            if kind is None:
+                head.append("The modem has not reported yet.")
+            return head
+        if self.page == "busy":
+            text = {"off": "Switching off...", "list": "Reading the SIM..."}.get(
+                self.word, f"Connecting to {self.name}..." if self.name else "Reading the SIM...")
+            return [f"{text}  {self.clock() - self.since:.0f} s", "You can close this window; it goes on."]
+        if self.page == "done":
+            return [self.message]
+        if self.page == "failed":
+            return [FAILURES[self.reason], *self.details]
+        code = operator_code(self.choice["plmn"])
+        if self.page == "choose":
+            return [f"Choose the plan of this SIM ({code})", f"Search: {self.search}"]
+        if not self.choice["candidates"]:
+            return [f"No connection is known for this SIM ({code})."]
+        return [f"Connection of this SIM ({code})"]
+
+    def lines(self, width, height):
+        kind = self.state.get("state")
+        name = NAMES.get(kind, kind or "")
+        top = [f" Mobile data{name:>{max(1, width - 13)}}"[:width], ""]
+        for text in self.head():
+            top += [" " + part for part in textwrap.wrap(text, max(1, width - 2))] or [""]
+        top.append("")
+        items = self.items()
+        room = max(height - len(top), min(len(items), 3 if height >= 8 else 1))
+        first = max(0, min(self.index - room // 2, len(items) - room))
+        shown = []
+        for number, (text, _action) in enumerate(items[first:first + room], first):
+            limit = max(1, width - 3)
+            if self.page == "choose" and number < len(items) - 1 and limit < 60:
+                candidate = self.found()[number]
+                text = f"{candidate['label'][:max(1, limit // 2)]:<{limit // 2}} {candidate['apn']}"
+            elif self.page == "hand" and len(text) > limit:
+                text = text[:12] + "<" + text[max(12, len(text) - max(0, limit - 13)):]
+            shown.append(((" > " if number == self.index else "   ") + text)[:width])
+        return top[:max(0, height - len(shown))] + shown[:height]
+
+
+class Runner:
+    """Runs modem-switch in a session of its own, so that it goes on when the window closes."""
+
+    def __init__(self):
+        self.latest = None
+        self.answer = None
+
+    def __call__(self, word, request=None):
+        self.latest = job = object()
+        self.answer = None
+        # The switch has its request before the page says that the window can be closed.
+        try:
+            process = subprocess.Popen([*SWITCH, word], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                       stderr=subprocess.DEVNULL, start_new_session=True)
+        except OSError:
+            self.answer = {}
+            return
+        with contextlib.suppress(OSError), process.stdin:
+            process.stdin.write(json.dumps(request).encode() if request else b"")
+
+        def work():
+            with process:
+                output = process.stdout.read()
+            try:
+                answer = json.loads(output)
+            except ValueError:
+                answer = {}
+            if self.latest is job:  # not when another switch was started meanwhile
+                self.answer = answer
+        threading.Thread(target=work, daemon=True).start()
+
+    def take(self):
+        answer, self.answer = self.answer, None
+        return answer
+
+
+def read_state():
+    try:
+        with open(STATE, encoding="utf-8") as file:
+            state = json.load(file)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+KEYS = {curses.KEY_UP: "UP", curses.KEY_DOWN: "DOWN", curses.KEY_LEFT: "LEFT", curses.KEY_RIGHT: "RIGHT",
+        curses.KEY_ENTER: "ENTER", curses.KEY_BACKSPACE: "BACKSPACE", curses.KEY_PPAGE: "PAGEUP",
+        curses.KEY_NPAGE: "PAGEDOWN", "\n": "ENTER", "\r": "ENTER", "\t": "TAB", "\x1b": "ESC",
+        "\x7f": "BACKSPACE", "\b": "BACKSPACE"}
+
+
+def draw(screen, app):
+    height, width = screen.getmaxyx()
+    screen.erase()
+    for number, line in enumerate(app.lines(width, height)):
+        try:
+            screen.addnstr(number, 0, line, width, curses.A_REVERSE if line.startswith(" >") else curses.A_NORMAL)
+        except curses.error:
+            pass  # the last cell of the window can't be written
+    screen.refresh()
+
+
+def page(screen):
+    try:
+        curses.curs_set(0)
+    except curses.error:
+        pass
+    screen.timeout(200)
+    runner = Runner()
+    app = App(runner, read_state())
+    while not app.done:
+        draw(screen, app)
+        try:
+            key = screen.get_wch()
+        except curses.error:  # nothing typed
+            key = None
+        if isinstance(key, int):
+            key = KEYS.get(key)
+        elif key is not None:
+            key = KEYS.get(key, key)
+        if key:
+            app.key(key)
+        answer = runner.take()
+        if answer is not None:
+            app.reply(answer)
+        app.poll(read_state())
+
+
+def main():
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        print("gemini modem setup: this page needs a terminal", file=sys.stderr)
+        return 1
+    if folder := os.environ.get("XDG_RUNTIME_DIR"):
+        lock = open(os.path.join(folder, "gemini-mobile-data.lock"), "w")  # held until the end
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return 0  # it is open already
+    curses.set_escdelay(25)
+    try:
+        curses.wrapper(page)
+    except KeyboardInterrupt:
+        pass
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
