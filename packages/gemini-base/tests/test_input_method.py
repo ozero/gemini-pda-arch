@@ -59,9 +59,14 @@ class InputMethod(unittest.TestCase):
         text = (BASE / "fcitx5-classicui.conf").read_text()
         self.assertRegex(text, r'(?m)^Font="BIZ UDPGothic \d+"$')
 
-    def test_it_starts_only_where_it_is_installed(self):
+    def test_xwayland_stays_off(self):
+        # In the file, not as an option: D-Bus and a restart by hand start fcitx5 too.
+        self.assertEqual(sorted(ini("fcitx5-config")["Behavior/DisabledAddons"].values()), ["xcb", "xim"])
+
+    def test_only_its_own_autostart_entry_starts_it(self):
+        # systemd runs fcitx5's XDG autostart entry; a second start races with it.
         config = tomllib.loads((BASE / "umbriel.toml").read_text())
-        self.assertIn("! command -v fcitx5 >/dev/null || exec fcitx5 --disable=xcb,xim", config["general"]["autostart"])
+        self.assertNotIn("fcitx5", " ".join(config["general"]["autostart"]))
 
 
 if __name__ == "__main__":

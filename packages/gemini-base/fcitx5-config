@@ -5,3 +5,9 @@
 [Behavior]
 # One state for all windows, as the bar has one icon.
 ShareInputState=All
+
+# The X11 parts would start Xwayland, about 75 MB, for every session; Wayland applications need
+# none of them.
+[Behavior/DisabledAddons]
+0=xcb
+1=xim

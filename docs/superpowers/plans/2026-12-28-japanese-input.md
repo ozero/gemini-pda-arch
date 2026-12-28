@@ -51,7 +51,7 @@
 
 **Interfaces:** Consumes: Task 2の3つの行。Produces: バーの部品`gemini/input-method:indicator`。
 
-- [ ] テスト: バーの末尾の先頭が新しい部品。プラグインが3つの状態を扱い、クリックで`fcitx5-remote -t`。`ShareInputState=All`、グループは`keyboard-us`と`mozc`、候補の書体は`BIZ UDPGothic`。自動起動はfcitx5があるときだけ。全ファイルが`source`と`package()`にある。失敗を確かめる
+- [ ] テスト: バーの末尾の先頭が新しい部品。プラグインが3つの状態を扱い、クリックで`fcitx5-remote -t`。`ShareInputState=All`、グループは`keyboard-us`と`mozc`、候補の書体は`BIZ UDPGothic`。自動起動はfcitx5付属のもの(systemdが実行)に任せ、X11部分は設定で止める。全ファイルが`source`と`package()`にある。失敗を確かめる
 - [ ] 実装し、`gemini-base`を98-1.4にする
 - [ ] 全テストを通し、コミット
 

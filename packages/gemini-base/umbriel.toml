@@ -12,10 +12,8 @@
 # GeoClue answers an application only once an agent authorises it, and neither Umbriel
 # nor Noctalia runs XDG autostart entries, so its demo agent starts here (owner,
 # 2026-11-10: positions "in a standard way for all software").
-# The input method (Japanese, with Mozc) starts where it is installed. Its X11 parts would start
-# Xwayland, about 75 MB, for every session; Wayland applications need none of them.
-autostart = ["noctalia", "/usr/lib/gemini/first-login", "/usr/lib/geoclue-2.0/demos/agent",
-             "! command -v fcitx5 >/dev/null || exec fcitx5 --disable=xcb,xim"]
+# The input method is not here: systemd starts it from fcitx5's own autostart entry.
+autostart = ["noctalia", "/usr/lib/gemini/first-login", "/usr/lib/geoclue-2.0/demos/agent"]
 show_cheatsheet = false
 # Dragging a window with the pointer: Alt alone, as before.
 mod_key = "Alt"

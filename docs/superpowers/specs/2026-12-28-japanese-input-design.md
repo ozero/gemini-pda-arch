@@ -46,7 +46,7 @@ Gemini PDAで日本語を打てるようにする。今オンかオフかが左�
 
 ## 作り
 
-- `gemini-base`: プラグイン`gemini/input-method`、状態を流す`ime-watch`、fcitx5の既定の設定(`/etc/xdg/fcitx5`)、自動起動。
+- `gemini-base`: プラグイン`gemini/input-method`、状態を流す`ime-watch`、fcitx5の既定の設定(`/etc/xdg/fcitx5`)。自動起動はfcitx5付属のもの。
 - `ttf-biz-ud-gothic`(新しいパッケージ): フォント4書体とfontconfigの設定。
 - Mozcとフォントは`gemini-base`の任意の依存(`optdepends`)。Mozcがなければアイコンは出ない。
 - `ime-watch`は通知が来たときだけ状態を読み、変わったときだけ1行出す。
