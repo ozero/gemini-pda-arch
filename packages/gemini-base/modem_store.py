@@ -26,10 +26,12 @@ def _is_profile(value) -> bool:
 
 
 def load(path: Path) -> dict:
+    """The settings. "new" in them means that the file has to be written before a sim_key() is
+    given out: the salt was made just now."""
     try:
         raw = Path(path).read_bytes()
     except FileNotFoundError:
-        return {"version": 2, "auto": False, "salt": secrets.token_hex(16), "last": "", "sims": {}}
+        return {"version": 2, "auto": False, "salt": secrets.token_hex(16), "last": "", "sims": {}, "new": True}
     except OSError as error:
         raise StoreError(f"cannot read {path}: {error.strerror}") from None
     try:
@@ -38,7 +40,7 @@ def load(path: Path) -> dict:
         raise StoreError(f"{path} is not valid") from None
     if _is_profile(data) and "version" not in data:
         return {"version": 2, "auto": data.get("auto", True) is True, "salt": secrets.token_hex(16),
-                "last": "", "sims": {}, "legacy": data}
+                "last": "", "sims": {}, "legacy": data, "new": True}
     try:
         valid = (data["version"] == 2 and isinstance(data["auto"], bool) and isinstance(data["last"], str)
                  and len(bytes.fromhex(data["salt"])) > 0 and all(map(_is_profile, data["sims"].values()))
@@ -51,6 +53,7 @@ def load(path: Path) -> dict:
 
 
 def save(path: Path, data: dict) -> None:
+    data.pop("new", None)
     path = Path(path)
     path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".modem.", dir=str(path.parent))

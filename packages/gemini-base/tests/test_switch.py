@@ -1,0 +1,445 @@
+# SPDX-License-Identifier: MIT
+"""4G on and off, the settings of each SIM, the background service and its state file."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import fake_at
+from fake_at import IIJ_A, IIJ_D, POVO, RAKUTEN, SECRETS, Clock, FakeAT
+
+m = fake_at.load_modem()
+V1 = {"apn": "rakuten.jp", "auth": 0, "user": "", "password": "", "erat": "3,4", "auto": True}
+OWN = {"label": "", "apn": "own.example", "auth": 2, "user": "secretuser", "password": "secretpw"}
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.dir = Path(folder.name)
+        self.up = False
+        self.clock = Clock()
+        self.output = io.StringIO()
+        for name, value in {
+                "time": self.clock, "PROFILE": self.dir / "modem.json", "LOCK": self.dir / "lock",
+                "WANT": self.dir / "want", "STATE": self.dir / "run" / "mobile-data.json",
+                "AT_PORT": str(self.dir / "port"), "WwanAT": lambda path: self.at,
+                "configure_interface": lambda ipv4, dns: setattr(self, "up", True),
+                "teardown_interface": self.teardown, "is_connected": lambda: self.up,
+                "enable_daemon": lambda: None, "require_root": lambda: None}.items():
+            patch = mock.patch.object(m, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        (self.dir / "port").touch()
+        self.at = FakeAT([RAKUTEN])
+        redirect = contextlib.redirect_stdout(self.output)
+        redirect.__enter__()
+        self.addCleanup(self.check_no_secrets)
+        self.addCleanup(redirect.__exit__, None, None, None)
+
+    def teardown(self):
+        self.at.log.append("teardown")
+        self.up = False
+
+    def check_no_secrets(self):
+        self.assertNotRegex(self.output.getvalue(), SECRETS)
+        if m.STATE.exists():
+            self.assertNotRegex(m.STATE.read_text(), SECRETS)
+
+    def config(self):
+        return json.loads(m.PROFILE.read_text())
+
+    def state(self):
+        return json.loads(m.STATE.read_text())
+
+    def off(self, *sims, **more):
+        """A modem with SIMS that was never on, and the settings so far."""
+        self.at = FakeAT(sims, **more)
+
+
+class On(Case):
+    def test_on_remembers_after_success(self):
+        self.assertEqual(m.switch_on(), {"result": "connected", "operator": "Rakuten", "apn": "rakuten.jp"})
+        self.assertEqual([s["apn"] for s in self.config()["sims"].values()], ["rakuten.jp"])
+        self.assertTrue(self.config()["auto"])
+        self.assertEqual(self.state(), {"state": "connected", "bars": 5, "operator": "Rakuten", "reason": ""})
+        m.switch_off()
+        with mock.patch.object(m.Carriers, "decide", side_effect=AssertionError("not needed")):
+            self.assertEqual(m.switch_on()["result"], "connected")
+
+    def test_state_file_can_be_read_by_the_user(self):
+        m.switch_on()
+        self.assertEqual(m.STATE.stat().st_mode & 0o777, 0o644)
+
+    def test_on_while_connected_changes_nothing(self):
+        m.switch_on()
+        self.at.log.clear()
+        self.assertEqual(m.switch_on(), {"result": "connected", "operator": "Rakuten", "apn": "rakuten.jp"})
+        self.assertEqual(self.at.log, [])
+
+    def test_on_failure_remembers_nothing(self):
+        self.off(RAKUTEN, registers=lambda apn, auth: False)
+        self.at.rsrp = 25
+        self.assertEqual(m.switch_on(), {"result": "failed", "reason": "no-signal", "apn": "rakuten.jp", "bars": 3})
+        self.assertEqual((self.config()["sims"], self.config()["auto"]), ({}, True))
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("failed", "no-signal"))
+        self.assertFalse(self.at.radio)
+
+    def test_swapped_sim_never_uses_the_old_settings(self):
+        m.switch_on()
+        m.switch_off()
+        self.off(IIJ_D)
+        result = m.switch_on()
+        self.assertEqual((result["result"], result["plmn"], result["operator"]), ("choose", "44010", "IIJ"))
+        self.assertEqual(result["candidates"][0]["apn"], "iijmio.jp")
+        self.assertEqual(len(result["candidates"]), 21)
+        self.assertFalse([cmd for cmd in self.at.log if "rakuten.jp" in cmd])
+        self.assertFalse(self.at.radio)
+        self.assertNotIn("AT+EGTYPE=4", self.at.log)
+        self.assertEqual((self.state()["state"], self.up), ("choose", False))
+
+    def test_legacy_is_used_for_its_operator(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"apn": "iijmio.jp", "auth": 1}))
+        self.off(IIJ_D)
+        self.assertEqual(m.switch_on()["apn"], "iijmio.jp")
+        self.assertEqual(self.at.auth, 1)
+        self.assertNotIn("legacy", self.config())
+
+    def test_legacy_of_another_carrier_is_not_used(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off(IIJ_A)
+        self.assertEqual(m.switch_on()["result"], "choose")
+        self.assertEqual(self.config()["legacy"]["apn"], "rakuten.jp")
+
+    def test_group_on_the_sim_decides(self):
+        self.off(POVO)
+        self.assertEqual(m.switch_on()["apn"], "povo.jp")
+
+    def test_no_sim(self):
+        self.off(None)
+        self.assertEqual(m.switch_on()["reason"], "no-sim")
+        self.assertEqual(self.state()["state"], "no-sim")
+        self.assertTrue(self.config()["auto"])
+
+    def test_pin(self):
+        self.off("PIN")
+        self.assertEqual(m.switch_on()["reason"], "pin")
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("failed", "pin"))
+
+    def test_japanese_name_on_the_sim_is_not_shown(self):
+        self.off(fake_at.sim("440100000000005", "98180000000000000050", spn_raw="0180697D5929"))
+        self.assertEqual(m.switch_on()["operator"], "44010")
+
+    def test_missing_port(self):
+        (self.dir / "port").unlink()
+        self.assertEqual(m.switch_on()["reason"], "modem")
+
+    def test_damaged_config(self):
+        m.PROFILE.write_bytes(b"")
+        for action in (m.switch_on, m.switch_list, m.switch_forget, lambda: m.switch_use({"sim": "x"} | OWN)):
+            self.assertEqual(action()["reason"], "config")
+        self.assertEqual((m.PROFILE.read_bytes(), self.at.log), (b"", []))
+
+    def test_off_works_with_a_damaged_config(self):
+        self.off(RAKUTEN, radio=True)
+        m.PROFILE.write_bytes(b"")
+        self.assertEqual(m.switch_off()["reason"], "config")
+        self.assertFalse(self.at.radio)
+        self.assertEqual(m.PROFILE.read_bytes(), b"")
+
+
+class Use(Case):
+    def test_choice_after_settings_from_before(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off(IIJ_D)
+        result = self.choose()
+        self.assertEqual(m.switch_use({"sim": result["sim"]} | result["candidates"][0])["result"], "connected")
+
+    def test_choice_from_the_first_list(self):
+        self.off(IIJ_D)
+        result = m.switch_list()
+        self.assertEqual(m.switch_use({"sim": result["sim"]} | result["candidates"][0])["result"], "connected")
+
+    def choose(self):
+        result = m.switch_on()
+        self.assertEqual(result["result"], "choose")
+        return result
+
+    def test_choice_is_remembered(self):
+        self.off(IIJ_D)
+        result = self.choose()
+        got = m.switch_use({"sim": result["sim"]} | result["candidates"][0])
+        self.assertEqual(got, {"result": "connected", "operator": "IIJmio (type D)", "apn": "iijmio.jp"})
+        m.switch_off()
+        self.assertEqual(m.switch_on()["apn"], "iijmio.jp")
+
+    def test_own_settings_get_a_name(self):
+        self.off(IIJ_D)
+        sim = self.choose()["sim"]
+        self.assertEqual(m.switch_use({"sim": sim} | OWN)["operator"], "IIJ")
+        self.assertEqual(self.at.sent("AT+CGAUTH=0"), ['AT+CGAUTH=0,2,"secretuser","secretpw"'])
+
+    def test_use_checks_the_sim(self):
+        self.off(IIJ_D, IIJ_A)
+        result = self.choose()
+        got = m.switch_use({"sim": result["sim"]} | result["candidates"][0])
+        self.assertEqual((got["result"], got["reason"]), ("failed", "changed"))
+        self.assertNotIn("AT+EGTYPE=4", self.at.log)
+        self.assertFalse(self.at.radio)
+
+    def test_chap_then_pap(self):
+        self.off(IIJ_D, registers=lambda apn, auth: auth == 1)
+        result = self.choose()
+        self.assertEqual(result["candidates"][0]["auth"], 3)
+        self.assertEqual(m.switch_use({"sim": result["sim"]} | result["candidates"][0])["result"], "connected")
+        self.assertEqual([cmd.split(",")[1] for cmd in self.at.sent("AT+CGAUTH=0")], ["2", "1"])
+        self.assertEqual([s["auth"] for s in self.config()["sims"].values()], [1])
+
+    def test_one_login_type_is_tried_once(self):
+        self.off(IIJ_D, registers=lambda apn, auth: False)
+        m.switch_use({"sim": self.choose()["sim"]} | OWN)
+        self.assertEqual(len(self.at.sent("AT+CGAUTH=0")), 1)
+
+    def test_failed_change_keeps_the_old_one(self):
+        m.switch_on()
+        before = self.config()["sims"]
+        self.at.registers = lambda apn, auth: apn == "rakuten.jp"
+        got = m.switch_use({"sim": m.switch_list()["sim"]} | OWN)
+        self.assertEqual((got["reason"], got["apn"]), ("no-signal", "own.example"))
+        self.assertEqual(self.config()["sims"], before)
+
+
+class ListAndForget(Case):
+    def test_list_while_connected_keeps_the_link(self):
+        m.switch_on()
+        self.at.log.clear()
+        result = m.switch_list()
+        self.assertEqual((result["result"], [p["apn"] for p in result["candidates"]]), ("choose", ["rakuten.jp"]))
+        self.assertTrue({"AT+CFUN=0", "AT+CGACT=0,0", "teardown"}.isdisjoint(self.at.log))
+        self.assertEqual((self.up, self.state()["state"]), (True, "connected"))
+
+    def test_list_while_off_stays_off(self):
+        m.switch_on()
+        m.switch_off()
+        self.assertEqual(m.switch_list()["plmn"], "44011")
+        self.assertFalse(self.at.radio)
+        self.assertEqual((self.state()["state"], self.config()["auto"]), ("off", False))
+
+    def test_forget(self):
+        m.switch_on()
+        self.assertEqual(m.switch_forget(), {"result": "forgotten"})
+        self.assertEqual(self.config()["sims"], {})
+
+
+class Off(Case):
+    def test_off(self):
+        m.switch_on()
+        self.at.log.clear()
+        self.assertEqual(m.switch_off(), {"result": "off"})
+        self.assertEqual(self.at.log, ["AT+CGACT=0,0", "teardown", "AT+CFUN=0"])
+        self.assertFalse(self.config()["auto"])
+        self.assertEqual(self.state(), {"state": "off", "bars": None, "operator": "Rakuten", "reason": ""})
+
+    def test_off_interrupts_on(self):
+        trying = threading.Event()
+
+        def registers(apn, auth):
+            trying.set()
+            end = time.monotonic() + 5
+            while not m.wanted() and time.monotonic() < end:
+                time.sleep(0.005)
+            return False
+        self.off(RAKUTEN, registers=registers)
+        results = []
+        thread = threading.Thread(target=lambda: results.append(m.switch_on()))
+        thread.start()
+        self.assertTrue(trying.wait(5))
+        begin = time.monotonic()
+        self.assertEqual(m.switch_off(), {"result": "off"})
+        self.assertLess(time.monotonic() - begin, 5)
+        thread.join(5)
+        self.assertEqual(results[0]["reason"], "interrupted")
+        self.assertEqual((self.state()["state"], self.config()["auto"], self.at.radio), ("off", False, False))
+
+    def test_a_modem_that_does_not_answer(self):
+        m.switch_on()
+        self.at.command = mock.Mock(side_effect=m.ATError("AT+CGACT: timeout after 10s"))
+        self.assertEqual(m.switch_off()["reason"], "modem")
+        self.assertFalse(self.up)
+        self.assertFalse(self.config()["auto"])
+
+
+class Daemon(Case):
+    def setUp(self):
+        super().setUp()
+        self.memory = m.Memory()
+
+    def step(self, times=1):
+        for _ in range(times):
+            pause = m.daemon_step(self.memory)
+            if pause is not None:
+                self.clock.sleep(pause)
+        return pause
+
+    def test_boot_connects(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.step()
+        self.assertEqual((self.up, self.state()["state"]), (True, "connected"))
+
+    def test_no_sim_is_retried_but_choose_is_not(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off(None)
+        self.step()
+        self.assertEqual(self.state()["state"], "no-sim")
+        tries = len(self.at.sent("AT+CFUN=1"))
+        self.step(3)
+        self.assertEqual(len(self.at.sent("AT+CFUN=1")), tries)
+        self.step(15)
+        self.assertGreater(len(self.at.sent("AT+CFUN=1")), tries)
+
+        self.off(IIJ_A)
+        self.step(15)
+        self.assertEqual((self.state()["state"], len(self.at.sent("AT+CFUN=1"))), ("choose", 1))
+
+    def test_a_choice_by_the_user_ends_the_wait(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off(IIJ_A)
+        self.step()
+        self.at.log.clear()
+        os.utime(m.PROFILE, ns=(m.STATE.stat().st_mtime_ns + 10**9,) * 2)
+        self.step()
+        self.assertEqual(len(self.at.sent("AT+CFUN=1")), 1)
+
+    def test_a_failure_of_the_switch_is_not_repeated_at_once(self):
+        self.off(RAKUTEN, registers=lambda apn, auth: False)
+        m.switch_on()
+        self.at.log.clear()
+        self.step(3)
+        self.assertEqual(self.at.log, [])
+        self.step(15)
+        self.assertTrue(self.at.sent("AT+CFUN=1"))
+
+    def test_boot_with_off_stops_the_radio_once(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"auto": False}))
+        self.off(RAKUTEN, radio=True)
+        self.step(4)
+        self.assertEqual((self.at.log, self.at.radio), (["AT+CFUN?", "AT+CFUN=0"], False))
+        self.assertEqual(self.state()["state"], "off")
+
+    def test_first_start_without_settings_is_off(self):
+        self.step(2)
+        self.assertEqual(self.state()["state"], "off")
+        self.assertFalse(m.PROFILE.exists())
+
+    def test_damaged_config_is_left_alone(self):
+        m.PROFILE.write_bytes(b"")
+        self.step(3)
+        self.assertEqual((self.state()["state"], self.state()["reason"], self.at.log), ("failed", "config", []))
+        self.assertEqual(m.PROFILE.read_bytes(), b"")
+
+    def test_no_port(self):
+        (self.dir / "port").unlink()
+        m.STATE.parent.mkdir()
+        m.STATE.write_text("{}")
+        begin = self.clock.now
+        while self.step() is not None:
+            self.assertLess(self.clock.now - begin, 200)
+        self.assertGreaterEqual(self.clock.now - begin, 180)
+        self.assertFalse(m.STATE.exists())
+
+    def test_port_that_goes_away(self):
+        self.step()
+        (self.dir / "port").unlink()
+        self.assertIsNotNone(self.step(40))
+        self.assertEqual((self.state()["state"], self.state()["reason"]), ("failed", "modem"))
+
+    def test_signal_is_read_every_30_seconds(self):
+        m.switch_on()
+        self.at.log.clear()
+        self.at.rsrp = 20
+        self.step(7)
+        self.assertEqual(self.state()["bars"], 2)
+        self.assertEqual(len(self.at.sent("AT+CESQ")), 3)
+        self.assertFalse(self.at.sent("AT+CFUN"))
+
+    def test_lost_network_is_shown_and_then_reconnected(self):
+        m.switch_on()
+        self.at.registers = lambda apn, auth: False
+        self.step()
+        self.assertEqual((self.state()["state"], self.up), ("connecting", True))
+        self.at.log.clear()
+        self.step(3)
+        self.assertFalse(self.up)
+        self.at.registers = lambda apn, auth: True
+        self.step(20)
+        self.assertEqual((self.state()["state"], self.up), ("connected", True))
+
+    def test_a_short_loss_does_not_reconnect(self):
+        m.switch_on()
+        self.at.registers = lambda apn, auth: False
+        self.step()
+        self.at.registers = lambda apn, auth: True
+        self.at.log.clear()
+        self.step(5)
+        self.assertEqual((self.state()["state"], self.at.sent("AT+CFUN")), ("connected", []))
+
+    def test_busy_port_is_left_alone(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        with m.Lock():
+            self.step(3)
+        self.assertEqual(self.at.log, [])
+
+    def test_stop(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.off(RAKUTEN, registers=lambda apn, auth: False)
+        m.daemon_step(self.memory, stop_check=lambda: True)
+        self.assertNotIn("AT+EGTYPE=4", self.at.log)
+
+
+class CommandLine(Case):
+    def connect(self, **more):
+        return m.cmd_connect(argparse.Namespace(**({
+            "apn": None, "auth": 0, "user": "", "password": "", "password_stdin": False, "erat": "3,4",
+            "timeout": 90.0} | more)))
+
+    def test_connect_with_an_apn(self):
+        self.off(IIJ_D)
+        self.assertEqual(self.connect(apn="iijmio.jp", auth=2, user="secretuser", password="secretpw"), 0)
+        self.assertEqual([(s["apn"], s["label"]) for s in self.config()["sims"].values()],
+                         [("iijmio.jp", "IIJmio (type D)")])
+
+    def test_connect_without_one(self):
+        self.assertEqual(self.connect(), 0)
+        self.assertIn("connected: Rakuten, apn=rakuten.jp", self.output.getvalue())
+
+    def test_connect_names_the_choices(self):
+        self.off(IIJ_D)
+        self.assertEqual(self.connect(), 1)
+        self.assertIn("gemini modem setup", self.output.getvalue())
+
+    def test_disconnect(self):
+        m.switch_on()
+        self.assertEqual(m.cmd_disconnect(argparse.Namespace()), 0)
+        self.assertFalse(self.up)
+
+    def test_status_shows_no_login(self):
+        self.off(IIJ_D)
+        self.connect(apn="iijmio.jp", auth=2, user="secretuser", password="secretpw")
+        with mock.patch.object(m, "iface_ipv4", return_value=[]), \
+                mock.patch.object(m, "default_routes", return_value=[]), \
+                mock.patch.object(m, "resolved_active", return_value=False):
+            self.assertEqual(m.cmd_status(argparse.Namespace()), 0)
+        self.assertIn("mobile data: connected", self.output.getvalue())
+        self.assertIn("SIM settings: IIJmio (type D), apn=iijmio.jp", self.output.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -13,6 +13,8 @@ sys.path.insert(0, str(BASE))
 
 
 def load_modem():
+    if "mt6797_modem" in sys.modules:
+        return sys.modules["mt6797_modem"]
     loader = importlib.machinery.SourceFileLoader("mt6797_modem", str(BASE / "mt6797-modem.py"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("mt6797_modem", loader))
     sys.modules["mt6797_modem"] = module

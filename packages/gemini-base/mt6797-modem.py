@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
-"""Connect the MT6797 MD1 modem from a saved profile.
+"""Mobile data on the MT6797 MD1 modem: on, off, and the settings of each SIM.
 
-This is the PDALinux connection helper behind `gemini modem connect`,
-`disconnect` and `status`. It implements the sequence verified on the Gemini
-4G (X25) with Rakuten Mobile and IIJmio KDDI SIMs, including MediaTek's
-AT+EGTYPE=4 attach, APN/authentication setup, CCMNI binding and wwan0 address,
-default route and DNS configuration. The modem must already have been started
-by the unit's own calibration registration (gemini-modem-calibration.service).
+This is behind `gemini modem connect`, `disconnect`, `status` and `setup`, and the
+gemini-modem service. It implements the sequence verified on the Gemini 4G (X25) with
+Rakuten Mobile and IIJmio KDDI SIMs, including MediaTek's AT+EGTYPE=4 attach, APN and
+authentication setup, CCMNI binding and wwan0 address, default route and DNS configuration.
+The modem must already have been started by the unit's own calibration registration
+(gemini-modem-calibration.service).
 
-The profile lives in /etc/gemini/modem.json with mode 0600 and is never
-printed with its password. Only one process opens the AT port at a time.
+Each time mobile data goes on, the SIM is read again and its own settings are used: those it
+connected with before, or the only ones that fit it in the bundled list. Otherwise the user
+chooses; settings of another SIM are never tried. They are in /etc/gemini/modem.json (0600).
+/run/gemini/mobile-data.json tells the bar and the setup page how it goes. The SIM's numbers
+and the login are never printed. Only one process opens the AT port at a time.
 """
 
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import fcntl
 import ipaddress
@@ -27,11 +31,11 @@ import shutil
 import signal
 import subprocess
 import sys
-import tempfile
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
+import modem_store
 from modem_carriers import Carriers
 
 AT_PORT = "/dev/wwan0at0"
@@ -40,6 +44,11 @@ IFNAME = "wwan0"
 ROUTE_METRIC = "2048"
 PROFILE = Path("/etc/gemini/modem.json")
 LOCK = Path("/run/gemini-modem.lock")
+WANT = Path("/run/gemini-modem.want")
+STATE = Path("/run/gemini/mobile-data.json")
+CARRIERS = Path(__file__).resolve().parent
+# The Gemini has no font for Japanese and Chinese.
+NO_FONT = re.compile("[\u3000-\u30ff\u3400-\u9fff\uac00-\ud7af\uff00-\uffef]")
 RESOLV_CONF = Path("/etc/resolv.conf")
 
 
@@ -64,6 +73,10 @@ class NoRegistration(ModemError):
 
 
 class InterruptedError_(ModemError):
+    pass
+
+
+class SimChanged(ModemError):
     pass
 
 
@@ -432,70 +445,35 @@ def attach(at: WwanAT, profile: dict, erat: str, timeout: float,
     return {"ipv4": ipv4, "dns": dns, "cops": cops}
 
 
-def connect_modem(profile: dict, timeout: float, erat: str,
-                  progress=print, stop_check=None) -> dict:
-    at = WwanAT(AT_PORT)
+def open_port() -> WwanAT:
+    if not os.path.exists(AT_PORT):
+        raise ModemError(f"{AT_PORT} is missing; the modem has not cold-started")
+    return WwanAT(AT_PORT)
+
+
+def write_state(state: str, operator: str = "", bars: int | None = None, reason: str = "") -> None:
+    """Tell the bar and the setup page. Everyone can read it: nothing private goes in."""
+    text = json.dumps({"state": state, "bars": bars, "operator": operator, "reason": reason}) + "\n"
+    STATE.parent.mkdir(parents=True, exist_ok=True)
+    temporary = STATE.with_name(f".{STATE.name}.{os.getpid()}")
+    temporary.write_text(text, encoding="utf-8")
+    temporary.chmod(0o644)
+    os.replace(temporary, STATE)
+
+
+def read_state() -> dict:
     try:
-        start_sim(at, stop_check)
-        return attach(at, profile, erat, timeout, progress, stop_check)
-    finally:
-        at.close()
+        state = json.loads(STATE.read_text(encoding="utf-8"))
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
 
 
-def disconnect_modem(progress=print) -> None:
-    at = at_open()
-    if at is not None:
-        try:
-            ok, _text = at.command("AT+CGACT=0,0", 10)
-            if not ok:
-                progress("warning: AT+CGACT=0,0 was rejected; interface teardown continues")
-        except (OSError, ATError) as error:
-            progress(f"warning: AT deactivation failed: {error}")
-        finally:
-            at.close()
-    teardown_interface()
-
-
-def load_profile(path: Path | None = None) -> dict | None:
-    path = PROFILE if path is None else path
+def save_settings(data: dict) -> None:
     try:
-        raw = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
+        modem_store.save(PROFILE, data)
     except OSError as error:
-        raise ModemError(f"cannot read profile {path}: {error}") from error
-    try:
-        data = json.loads(raw)
-    except json.JSONDecodeError as error:
-        raise ModemError(f"profile {path} is not valid JSON") from error
-    if not isinstance(data, dict) or not isinstance(data.get("apn"), str):
-        raise ModemError(f"profile {path} is malformed")
-    data.setdefault("auth", 0)
-    data.setdefault("user", "")
-    data.setdefault("password", "")
-    data.setdefault("erat", "3,4")
-    data.setdefault("auto", True)
-    return data
-
-
-def save_profile(profile: dict, path: Path | None = None) -> None:
-    path = PROFILE if path is None else path
-    path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(prefix=".modem.", dir=str(path.parent))
-    try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            json.dump(profile, f, indent=2, sort_keys=True)
-            f.write("\n")
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(temporary, path)
-    except BaseException:
-        try:
-            os.unlink(temporary)
-        except OSError:
-            pass
-        raise
+        raise modem_store.StoreError(f"cannot write {PROFILE}: {error.strerror}") from None
 
 
 class Lock:
@@ -506,14 +484,27 @@ class Lock:
     def __enter__(self) -> "Lock":
         LOCK.parent.mkdir(parents=True, exist_ok=True)
         self.fd = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
-        flags = fcntl.LOCK_EX | (0 if self.blocking else fcntl.LOCK_NB)
         try:
-            fcntl.flock(self.fd, flags)
+            fcntl.flock(self.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            os.close(self.fd)
-            self.fd = -1
-            raise
+            if not self.blocking:
+                self.close()
+                raise
+            # Holding WANT asks whoever has the port to give up what they try; see wanted().
+            want = os.open(WANT, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+            try:
+                fcntl.flock(want, fcntl.LOCK_EX)
+                fcntl.flock(self.fd, fcntl.LOCK_EX)
+            except BaseException:
+                self.close()
+                raise
+            finally:
+                os.close(want)
         return self
+
+    def close(self) -> None:
+        os.close(self.fd)
+        self.fd = -1
 
     def __exit__(self, *_exc) -> None:
         if self.fd >= 0:
@@ -524,54 +515,278 @@ class Lock:
                 self.fd = -1
 
 
+def wanted() -> bool:
+    """Whether someone waits for the port. Only for the holder of the lock."""
+    try:
+        fd = os.open(WANT, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+    except OSError:
+        return False
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return False
+    except OSError:
+        return True
+    finally:
+        os.close(fd)
+
+
 def require_root() -> None:
     if os.geteuid() != 0:
         raise ModemError("this operation needs root; run it with sudo")
 
 
+def name_of(sim: Sim) -> str:
+    return sim.spn if sim.spn and not NO_FONT.search(sim.spn) else sim.plmn
+
+
+def find_settings(data: dict, sim: Sim, carriers: Carriers) -> tuple[dict | None, list]:
+    """What to connect a SIM with that is not known yet, or None when the user has to choose;
+    and the choices."""
+    chosen, candidates = carriers.decide(sim.plmn, sim.gid1, sim.spn)
+    return modem_store.take_legacy(data, candidates) or chosen, candidates
+
+
+def to_choose(key: str, sim: Sim, candidates: list) -> dict:
+    return {"result": "choose", "sim": key, "operator": name_of(sim), "plmn": sim.plmn,
+            "candidates": candidates}
+
+
+def attach_either(at: WwanAT, sim: Sim, settings: dict, erat: str, timeout: float,
+                  progress, stop_check) -> int:
+    """Attach, and return the login type that worked: "PAP or CHAP" (3) has to be tried."""
+    auth = settings["auth"]
+    if auth != 3:
+        attach(at, settings, erat, timeout, progress, stop_check)
+        return auth
+    try:
+        attach(at, settings | {"auth": 2}, erat, timeout, progress, stop_check)
+        return 2
+    except NoRegistration:
+        progress("no connection with CHAP; trying PAP")
+        start_sim(at, stop_check)
+        if read_ef(at, EF_ICCID, 10) != sim.iccid:
+            raise SimChanged("the SIM was changed") from None
+        attach(at, settings | {"auth": 1}, erat, timeout, progress, stop_check)
+        return 1
+
+
+def connect_sim(request: dict | None = None, timeout: float = 90.0, erat: str | None = None,
+                progress=print, stop_check=None) -> dict:
+    """Read the SIM and connect it, with REQUEST or with what is known. Under the lock.
+
+    REQUEST has the settings, and in "sim" the SIM they were chosen for, or None for any."""
+    data = modem_store.load(PROFILE)
+    carriers = Carriers.load(CARRIERS)
+    at = open_port()
+    apn, bars = "", None
+    try:
+        if not data["auto"] or "new" in data:
+            data["auto"] = True
+            save_settings(data)
+        write_state("connecting", modem_store.last_label(data))
+        # What an earlier connection left would look like this one.
+        teardown_interface()
+        start_sim(at, stop_check)
+        sim = read_sim(at, carriers)
+        key = modem_store.sim_key(data, sim.iccid)
+        settings, candidates = modem_store.recall(data, key), []
+        if request is not None or settings is None:
+            settings, candidates = find_settings(data, sim, carriers)
+        if request is not None:
+            if request["sim"] not in (None, key):
+                raise SimChanged("the SIM was changed")
+            settings = {field: request[field] for field in modem_store.FIELDS}
+            settings["label"] = settings["label"] or next(
+                (c["label"] for c in candidates if c["apn"] == settings["apn"]), name_of(sim))
+        if settings is None:
+            radio_off(at)
+            write_state("choose", name_of(sim))
+            return to_choose(key, sim, candidates)
+        apn = settings["apn"]
+        erat = erat or settings.get("erat", "3,4")
+        write_state("connecting", settings["label"])
+        try:
+            auth = attach_either(at, sim, settings, erat, timeout, progress, stop_check)
+        except NoRegistration:
+            bars = signal_bars(at)
+            raise
+        write_state("connected", settings["label"], signal_bars(at))
+        modem_store.remember(data, key, settings | {"auth": auth}, erat)
+        try:
+            save_settings(data)
+        except modem_store.StoreError as error:
+            progress(f"connected, but the settings were not saved: {error}")
+        return {"result": "connected", "operator": settings["label"], "apn": apn}
+    except (OSError, ModemError, subprocess.CalledProcessError) as error:
+        error.details = {"apn": apn, "bars": bars}
+        with contextlib.suppress(OSError, ModemError):
+            radio_off(at)
+        raise
+    finally:
+        at.close()
+
+
+REASONS = ((modem_store.StoreError, "config"), (NoSim, "no-sim"), (SimLocked, "pin"),
+           (NoRegistration, "no-signal"), (SimChanged, "changed"), (InterruptedError_, "interrupted"))
+FAILURES = (OSError, ModemError, modem_store.StoreError, subprocess.CalledProcessError)
+
+
+def failed(error: Exception) -> dict:
+    """The result for ERROR, also told to the bar."""
+    reason = next((name for kind, name in REASONS if isinstance(error, kind)), "modem")
+    if reason == "no-sim":
+        write_state("no-sim")
+    elif reason != "interrupted":  # whoever interrupted writes the state
+        write_state("failed", reason=reason)
+    return {"result": "failed", "reason": reason, "apn": "", "bars": None} | getattr(error, "details", {})
+
+
+def quiet(_line: str) -> None:
+    pass
+
+
+def complain(error: Exception) -> None:
+    print(f"gemini-modem: {error}", file=sys.stderr)
+
+
+def switch(action) -> dict:
+    """Run ACTION with the port to itself, and turn what goes wrong into a result."""
+    try:
+        with Lock():
+            try:
+                return action()
+            except FAILURES as error:
+                complain(error)
+                return failed(error)
+    except OSError as error:
+        complain(error)
+        return {"result": "failed", "reason": "modem", "apn": "", "bars": None}
+
+
+def switch_on(progress=quiet, timeout: float = 90.0) -> dict:
+    def action():
+        data = modem_store.load(PROFILE)
+        last = modem_store.recall(data, data["last"])
+        if data["auto"] and last and is_connected():
+            return {"result": "connected", "operator": last["label"], "apn": last["apn"]}
+        return connect_sim(timeout=timeout, progress=progress, stop_check=wanted)
+    return switch(action)
+
+
+def switch_use(request: dict, progress=quiet, timeout: float = 90.0, erat: str | None = None) -> dict:
+    return switch(lambda: connect_sim(request, timeout, erat, progress, wanted))
+
+
+def switch_list() -> dict:
+    """The connections there are for this SIM. A running connection stays up."""
+    def action():
+        data = modem_store.load(PROFILE)
+        carriers = Carriers.load(CARRIERS)
+        at = open_port()
+        connected = is_connected()
+        try:
+            if not connected:
+                start_sim(at, wanted)
+            sim = read_sim(at, carriers)
+            key = modem_store.sim_key(data, sim.iccid)
+            settings, candidates = find_settings(data, sim, carriers)
+            if "new" in data:
+                save_settings(data)
+            if not (connected or settings or modem_store.recall(data, key)) and data["auto"]:
+                write_state("choose", name_of(sim))
+            return to_choose(key, sim, candidates)
+        finally:
+            try:
+                if not connected:
+                    radio_off(at)
+            finally:
+                at.close()
+    return switch(action)
+
+
+def switch_off() -> dict:
+    def action():
+        problem = None
+        label = ""
+        try:
+            data = modem_store.load(PROFILE)
+            label = modem_store.last_label(data)
+            if data["auto"]:
+                data["auto"] = False
+                save_settings(data)
+        except modem_store.StoreError as error:
+            problem = error  # the radio goes off all the same
+        try:
+            at = open_port()
+        except (OSError, ModemError):
+            teardown_interface()  # no modem, so nothing is on
+        else:
+            try:
+                with contextlib.suppress(OSError, ATError):
+                    at.command("AT+CGACT=0,0", 10)
+                teardown_interface()
+                radio_off(at)
+            finally:
+                at.close()
+        if problem:
+            raise problem
+        write_state("off", label)
+        return {"result": "off"}
+    return switch(action)
+
+
+def switch_forget() -> dict:
+    """Forget the settings of the SIM used last."""
+    def action():
+        data = modem_store.load(PROFILE)
+        if modem_store.forget(data, data["last"]):
+            save_settings(data)
+        return {"result": "forgotten"}
+    return switch(action)
+
+
+FAILURE_TEXT = {
+    "no-sim": "no SIM found; if you just put it in, restart the Gemini",
+    "pin": "this SIM asks for a PIN, which is not supported",
+    "no-signal": "no connection; out of reach, or the wrong APN",
+    "modem": "the modem does not answer; restart the Gemini",
+    "config": f"{PROFILE} cannot be read or written",
+    "changed": "the SIM was changed; try again",
+    "interrupted": "stopped by another switch",
+}
+
+
+def print_result(result: dict) -> int:
+    if result["result"] == "connected":
+        print(f"connected: {result['operator']}, apn={result['apn']}")
+        return 0
+    if result["result"] == "choose":
+        print(f"more than one connection is possible for this SIM ({result['plmn']}); "
+              "choose it in: gemini modem setup")
+        return 1
+    if result["result"] == "failed":
+        print(f"error: {FAILURE_TEXT[result['reason']]}", file=sys.stderr)
+        return 1
+    print("mobile data is off")
+    return 0
+
+
 def cmd_connect(args: argparse.Namespace) -> int:
     require_root()
-    if args.apn is not None:
+    if args.apn is None:
+        result = switch_on(print, args.timeout)
+    else:
         password = args.password
         if args.password_stdin:
             password = sys.stdin.readline().rstrip("\n")
-        profile = {
-            "apn": check_at_string("apn", args.apn),
-            "auth": args.auth,
-            "user": args.user,
-            "password": check_at_string("password", password),
-            "erat": args.erat,
-            "auto": True,
-        }
-        if not profile["apn"]:
+        for name, value in (("apn", args.apn), ("user", args.user), ("password", password)):
+            check_at_string(name, value)
+        if not args.apn:
             raise ModemError("--apn must not be empty")
-        save_profile(profile)
-        force = True
-    else:
-        profile = load_profile()
-        if profile is None:
-            raise ModemError("no saved profile; pass --apn APN (and authentication if needed)")
-        profile["auto"] = True
-        save_profile(profile)
-        force = False
-
-    if not profile.get("auto", True):
-        profile["auto"] = True
-        save_profile(profile)
-
-    with Lock(blocking=True):
-        if not force and is_connected():
-            print("already connected; use --apn to change the profile")
-            return 0
-        if not os.path.exists(AT_PORT):
-            raise ModemError(f"{AT_PORT} is missing; the modem has not cold-started")
-        result = connect_modem(profile, args.timeout, profile.get("erat", "3,4"))
-    print(f"connected: apn={profile['apn']} ipv4={result['ipv4']} "
-          f"dns={','.join(result['dns']) if result['dns'] else '-'}")
-    if result["cops"]:
-        print(result["cops"])
+        result = switch_use({"sim": None, "label": "", "apn": args.apn, "auth": args.auth,
+                             "user": args.user, "password": password}, print, args.timeout, args.erat)
     enable_daemon()
-    return 0
+    return print_result(result)
 
 
 def enable_daemon() -> None:
@@ -583,29 +798,27 @@ def enable_daemon() -> None:
 
 def cmd_disconnect(args: argparse.Namespace) -> int:
     require_root()
-    profile = load_profile()
-    if profile is not None:
-        profile["auto"] = False
-        save_profile(profile)
-    with Lock(blocking=True):
-        disconnect_modem()
-    print("disconnected; automatic reconnection is off until the next connect")
-    return 0
+    return print_result(switch_off())
 
 
 def cmd_status(args: argparse.Namespace) -> int:
-    profile = load_profile()
-    if profile is None:
-        print("profile: none")
-    else:
-        password = "<set>" if profile.get("password") else "<empty>"
-        print(f"profile: apn={profile['apn']} auth={profile.get('auth', 0)} "
-              f"user={profile.get('user', '')} password={password} "
-              f"auto={'yes' if profile.get('auto', True) else 'no'}")
+    state = read_state()
+    words = [state.get("state", "unknown"), state.get("operator"), state.get("reason")]
+    print("mobile data: " + ", ".join(word for word in words if word))
+    try:
+        data = modem_store.load(PROFILE)
+        print(f"automatic connection: {'on' if data['auto'] else 'off'}")
+        for key, saved in data["sims"].items():
+            print(f"SIM settings: {saved['label']}, apn={saved['apn']}"
+                  + (" (used last)" if key == data["last"] else ""))
+        if "legacy" in data:
+            print(f"settings from before, for no SIM yet: apn={data['legacy']['apn']}")
+    except modem_store.StoreError as error:
+        print(f"settings: {error}")
     print(f"port: {AT_PORT} present={'yes' if os.path.exists(AT_PORT) else 'no'}")
     if os.geteuid() != 0:
         if os.path.exists(AT_PORT):
-            print("at: permission denied (run with sudo for registration status)")
+            print("at: run with sudo for registration status")
         else:
             print("at: unavailable (modem not started or latched)")
     else:
@@ -661,6 +874,116 @@ def log(message: str) -> None:
     print(f"gemini-modem: {message}", flush=True)
 
 
+@dataclass
+class Memory:
+    """What the service remembers between its steps."""
+    started: float | None = None
+    port_seen: bool = False
+    radio_checked: bool = False
+    bars_at: float = 0.0
+    misses: int = 0
+    failure: int = 0     # the state file's time of the last failure seen,
+    retry_at: float = 0.0  # and when to try again after it
+
+
+def changed_at(path: Path) -> int:
+    try:
+        return path.stat().st_mtime_ns
+    except OSError:
+        return 0
+
+
+def watch_connection(memory: Memory, label: str) -> None:
+    """Every 30 s: the signal, and whether the network still knows us. Under the lock."""
+    try:
+        at = open_port()
+        try:
+            stat = parse_cereg(at.command("AT+CEREG?", 5)[1])
+            attached = parse_cgatt(at.command("AT+CGATT?", 5)[1])
+            bars = signal_bars(at)
+        finally:
+            at.close()
+    except (OSError, ModemError) as error:
+        memory.misses += 1
+        log(str(error))
+        if memory.misses >= 2:
+            write_state("failed", label, reason="modem")
+        return
+    if stat in (1, 5) and attached == 1:
+        memory.misses = 0
+        write_state("connected", label, bars)
+        return
+    memory.misses += 1
+    write_state("connecting", label)
+    if memory.misses >= 2:
+        log("the network is gone; connecting again")
+        memory.misses = 0
+        teardown_interface()
+
+
+def daemon_step(memory: Memory, stop_check=lambda: False) -> float | None:
+    """Do what is due, and return the seconds until the next step, or None to end."""
+    now = time.monotonic()
+    if memory.started is None:
+        memory.started = now
+    if not os.path.exists(AT_PORT):
+        if memory.port_seen:
+            write_state("failed", reason="modem")
+            return 10
+        if now - memory.started >= 180:
+            log("no modem; nothing to do")
+            STATE.unlink(missing_ok=True)
+            return None
+        return 5
+    memory.port_seen = True
+    try:
+        data = modem_store.load(PROFILE)
+    except modem_store.StoreError as error:
+        if read_state().get("reason") != "config":
+            log(str(error))
+            write_state("failed", reason="config")
+        return 10
+    try:
+        with Lock(blocking=False):
+            if not data["auto"]:
+                if not memory.radio_checked:
+                    at = open_port()
+                    try:
+                        if not re.search(r"\+CFUN:\s*0", at.require("AT+CFUN?")):
+                            radio_off(at)
+                    finally:
+                        at.close()
+                    write_state("off", modem_store.last_label(data))
+                    memory.radio_checked = True
+                return 10
+            memory.radio_checked = False
+            if is_connected():
+                if now >= memory.bars_at:
+                    memory.bars_at = now + 30
+                    watch_connection(memory, modem_store.last_label(data))
+                return 10
+            # The switch command writes the state file too, so its results count here.
+            state, written = read_state(), changed_at(STATE)
+            if state.get("state") == "choose" or state.get("reason") == "pin":
+                if written >= changed_at(PROFILE):
+                    return 10
+            elif state.get("state") in ("failed", "no-sim"):
+                if written != memory.failure:
+                    memory.failure, memory.retry_at = written, now + 60
+                if now < memory.retry_at:
+                    return 5
+            log("connecting")
+            result = connect_sim(progress=log, stop_check=lambda: stop_check() or wanted())
+            memory.bars_at = time.monotonic() + 30
+            log(f"{result['result']}: {result['operator']}")
+    except BlockingIOError:
+        return 5
+    except FAILURES as error:
+        log(f"failed: {error}")
+        failed(error)
+    return 10
+
+
 def daemon(_args: argparse.Namespace) -> int:
     require_root()
     stop = False
@@ -672,58 +995,13 @@ def daemon(_args: argparse.Namespace) -> int:
     signal.signal(signal.SIGTERM, handle)
     signal.signal(signal.SIGINT, handle)
     log("started")
-    waiting_port = False
-    backoff_until = 0.0
-    def should_stop() -> bool:
-        return stop
-
-    def pause(seconds: float) -> None:
-        try:
-            sleep_check(seconds, should_stop)
-        except InterruptedError_:
-            pass
-
+    memory = Memory()
     while not stop:
-        try:
-            profile = load_profile()
-        except ModemError as error:
-            log(str(error))
-            profile = None
-        if profile is None or not profile.get("auto", True):
-            waiting_port = False
-            pause(10)
-            continue
-        if not os.path.exists(AT_PORT):
-            if not waiting_port:
-                log(f"waiting for {AT_PORT}")
-                waiting_port = True
-            pause(5)
-            continue
-        waiting_port = False
-        if is_connected():
-            pause(10)
-            continue
-        if time.monotonic() < backoff_until:
-            pause(5)
-            continue
-        try:
-            with Lock(blocking=False):
-                if is_connected():
-                    continue
-                log("connecting saved profile")
-                result = connect_modem(profile, 90.0, profile.get("erat", "3,4"),
-                                       progress=lambda line: log(line),
-                                       stop_check=should_stop)
-                log(f"connected ipv4={result['ipv4']}")
-        except BlockingIOError:
-            pause(5)
-            continue
-        except InterruptedError_:
+        pause = daemon_step(memory, lambda: stop)
+        if pause is None:
             break
-        except (OSError, ModemError, subprocess.CalledProcessError) as error:
-            log(f"connect failed: {error}")
-            backoff_until = time.monotonic() + 60
-        pause(10)
+        with contextlib.suppress(InterruptedError_):
+            sleep_check(pause, lambda: stop)
     log("stopped")
     return 0
 
@@ -732,22 +1010,21 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_connect = sub.add_parser("connect", help="save the profile and connect")
-    p_connect.add_argument("--apn", help="APN; omit to use the saved profile")
-    p_connect.add_argument("--auth", type=int, choices=(0, 1, 2), default=0,
-                           help="AT+CGAUTH authentication (0 none, 1 PAP, 2 CHAP)")
+    p_connect = sub.add_parser("connect", help="connect the SIM and remember its settings")
+    p_connect.add_argument("--apn", help="APN; omit to use what is known about the SIM")
+    p_connect.add_argument("--auth", type=int, choices=(0, 1, 2, 3), default=0,
+                           help="login type (0 none, 1 PAP, 2 CHAP, 3 PAP or CHAP)")
     p_connect.add_argument("--user", default="")
     p_connect.add_argument("--password", default="")
     p_connect.add_argument("--password-stdin", action="store_true",
                            help="read the password from the first line of standard input")
-    p_connect.add_argument("--erat", default="3,4",
-                           help="AT+ERAT value (default 3,4: LTE only/prefer)")
+    p_connect.add_argument("--erat", help="AT+ERAT value (default 3,4: LTE only/prefer)")
     p_connect.add_argument("--timeout", type=float, default=90.0,
                            help="seconds to wait for CEREG/CGATT attachment")
 
-    sub.add_parser("disconnect", help="disconnect and turn automatic reconnection off")
-    sub.add_parser("status", help="show profile, modem and interface status")
-    sub.add_parser("daemon", help="connect a saved profile at boot and reconnect")
+    sub.add_parser("disconnect", help="switch mobile data off, radio included")
+    sub.add_parser("status", help="show settings, modem and interface status")
+    sub.add_parser("daemon", help="connect at boot and reconnect")
 
     args = parser.parse_args()
     handlers = {
@@ -758,7 +1035,7 @@ def main() -> int:
     }
     try:
         return handlers[args.command](args)
-    except (OSError, ModemError, subprocess.CalledProcessError) as error:
+    except FAILURES as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
 
