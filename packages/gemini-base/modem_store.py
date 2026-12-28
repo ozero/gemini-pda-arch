@@ -58,13 +58,13 @@ def load(path: Path) -> dict:
     return data
 
 
-def save(path: Path, data: dict) -> None:
+def save(path: Path, data: dict, mode: int = 0o600) -> None:
     data.pop("new", None)
     path = Path(path)
     path.parent.mkdir(parents=True, mode=0o755, exist_ok=True)
     fd, temporary = tempfile.mkstemp(prefix=".modem.", dir=str(path.parent))
     try:
-        os.fchmod(fd, 0o600)
+        os.fchmod(fd, mode)
         with os.fdopen(fd, "w", encoding="utf-8") as file:
             json.dump(data, file, indent=2, sort_keys=True)
             file.write("\n")
@@ -88,9 +88,9 @@ def recall(data: dict, key: str) -> dict | None:
     return data["sims"].get(key)
 
 
-def remember(data: dict, key: str, profile: dict, erat: str) -> None:
+def remember(data: dict, key: str, profile: dict) -> None:
     data["sims"][key] = {field: profile[field] for field in FIELDS} | {
-        "erat": erat, "last_used": time.strftime("%Y-%m-%d")}
+        "last_used": time.strftime("%Y-%m-%d")}
     data["last"] = key
     if data.get("legacy", {}).get("apn") == profile["apn"]:
         del data["legacy"]

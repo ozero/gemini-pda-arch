@@ -29,7 +29,8 @@ class Case(unittest.TestCase):
         self.clock = Clock()
         self.output = io.StringIO()
         for name, value in {
-                "time": self.clock, "PROFILE": self.dir / "modem.json", "LOCK": self.dir / "lock",
+                "time": self.clock, "PROFILE": self.dir / "modem.json",
+                "OPTIONS": self.dir / "modem-options.json", "LOCK": self.dir / "lock",
                 "WANT": self.dir / "want", "STATE": self.dir / "run" / "mobile-data.json",
                 "AT_PORT": str(self.dir / "port"), "WwanAT": lambda path: self.at,
                 "configure_interface": lambda ipv4, dns: setattr(self, "up", True),
@@ -258,6 +259,91 @@ class Use(Case):
         got = m.switch_use({"sim": m.switch_list()["sim"]} | OWN)
         self.assertEqual((got["reason"], got["apn"]), ("no-signal", "own.example"))
         self.assertEqual(self.config()["sims"], before)
+
+
+class NetworkMode(Case):
+    """AT+ERAT, in a file of its own: for every SIM and every connection."""
+    def options(self):
+        return json.loads(m.OPTIONS.read_text())
+
+    def used(self):
+        return self.at.sent("AT+ERAT=")[-1]
+
+    def test_default_writes_no_file(self):
+        m.switch_on()
+        self.assertEqual(self.used(), "AT+ERAT=3,4")
+        self.assertFalse(m.OPTIONS.exists())
+
+    def test_the_file_is_used_for_every_connection(self):
+        m.OPTIONS.write_text('{"erat": "6,4"}')
+        m.switch_on()
+        self.assertEqual(self.used(), "AT+ERAT=6,4")
+        self.off(IIJ_D)
+        self.up = False
+        sim = m.switch_on()["sim"]
+        m.switch_use({"sim": sim} | OWN)
+        self.assertEqual(self.used(), "AT+ERAT=6,4")
+        m.switch_use({"sim": sim} | OWN | {"apn": "other.example"})
+        self.assertEqual(self.used(), "AT+ERAT=6,4")
+        self.assertEqual(self.options(), {"erat": "6,4"})
+
+    def test_without_the_file_it_is_the_default_again(self):
+        m.OPTIONS.write_text('{"erat": "6,4"}')
+        m.switch_on()
+        m.OPTIONS.unlink()
+        self.off(RAKUTEN)
+        self.up = False
+        m.switch_on()
+        self.assertEqual(self.used(), "AT+ERAT=3,4")
+
+    def test_a_damaged_file_does_not_stop_mobile_data(self):
+        for text in ("{", "[]", '{"erat": 6}', '{"erat": "3,4\\r\\nAT+CFUN=1,1"}', '{"erat": ""}', "\udc80"):
+            m.OPTIONS.write_text(text, errors="surrogateescape")
+            self.off(RAKUTEN)
+            self.up = False
+            self.assertEqual(m.switch_on()["result"], "connected", text)
+            self.assertEqual(self.used(), "AT+ERAT=3,4")
+            self.assertIn("modem-options.json", self.output.getvalue())
+            self.output.truncate(0)
+            self.assertEqual(m.OPTIONS.read_text(errors="surrogateescape"), text)
+
+    def test_a_value_from_before_moves_to_the_file(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"erat": "6,4"}))
+        m.switch_on()
+        self.assertEqual((self.used(), self.options()), ("AT+ERAT=6,4", {"erat": "6,4"}))
+
+    def test_a_value_of_the_sim_moves_to_the_file_with_a_choice(self):
+        self.off(IIJ_D)
+        sim = m.switch_on()["sim"]
+        m.switch_use({"sim": sim} | OWN)
+        data = self.config()
+        data["sims"][sim]["erat"] = "6,4"
+        m.PROFILE.write_text(json.dumps(data))
+        m.switch_use({"sim": sim} | OWN | {"apn": "other.example"})
+        self.assertEqual((self.used(), self.options()), ("AT+ERAT=6,4", {"erat": "6,4"}))
+
+    def test_the_file_wins_over_a_value_from_before(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"erat": "6,4"}))
+        m.OPTIONS.write_text('{"erat": "3"}')
+        m.switch_on()
+        self.assertEqual((self.used(), self.options()), ("AT+ERAT=3", {"erat": "3"}))
+
+    def test_a_value_of_another_carrier_is_not_taken(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"apn": "other.example", "erat": "6,4"}))
+        m.switch_on()
+        self.assertEqual(self.used(), "AT+ERAT=3,4")
+        self.assertFalse(m.OPTIONS.exists())
+
+    def test_the_file_can_be_read_by_the_user_and_keeps_what_else_it_has(self):
+        m.OPTIONS.write_text('{"erat": "6,4", "note": "mine"}')
+        m.switch(lambda: m.connect_sim(erat="3,4"))
+        self.assertEqual(self.options(), {"erat": "3,4", "note": "mine"})
+        self.assertEqual(m.OPTIONS.stat().st_mode & 0o777, 0o644)
+
+    def test_a_value_that_does_not_connect_is_not_kept(self):
+        self.off(RAKUTEN, registers=lambda apn, auth: False)
+        self.assertEqual(m.switch(lambda: m.connect_sim(erat="0"))["reason"], "no-signal")
+        self.assertFalse(m.OPTIONS.exists())
 
 
 class ListAndForget(Case):
@@ -568,7 +654,7 @@ class Daemon(Case):
 class CommandLine(Case):
     def connect(self, **more):
         return m.cmd_connect(argparse.Namespace(**({
-            "apn": None, "auth": 0, "user": "", "password": "", "password_stdin": False, "erat": "3,4",
+            "apn": None, "auth": 0, "user": "", "password": "", "password_stdin": False, "erat": None,
             "timeout": 90.0} | more)))
 
     def test_connect_with_an_apn(self):
@@ -580,6 +666,14 @@ class CommandLine(Case):
     def test_connect_without_one(self):
         self.assertEqual(self.connect(), 0)
         self.assertIn("connected: Rakuten, apn=rakuten.jp", self.output.getvalue())
+
+    def test_connect_with_a_network_mode(self):
+        self.connect()
+        self.assertEqual(self.connect(erat="6,4"), 0)  # also when it's connected
+        self.assertEqual(self.at.sent("AT+ERAT="), ["AT+ERAT=3,4", "AT+ERAT=6,4"])
+        self.assertEqual(json.loads(m.OPTIONS.read_text()), {"erat": "6,4"})
+        with self.assertRaises(m.ModemError):
+            self.connect(erat="3,4\r\nAT+CFUN=1,1")
 
     def test_no_sim_asks_for_no_restart(self):
         self.off(None)
@@ -605,6 +699,7 @@ class CommandLine(Case):
             self.assertEqual(m.cmd_status(argparse.Namespace()), 0)
         self.assertIn("mobile data: connected", self.output.getvalue())
         self.assertIn("SIM settings: IIJmio (type D), apn=iijmio.jp", self.output.getvalue())
+        self.assertIn("network mode (ERAT): 3,4", self.output.getvalue())
 
 
 if __name__ == "__main__":

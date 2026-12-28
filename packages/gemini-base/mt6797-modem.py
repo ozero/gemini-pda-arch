@@ -43,6 +43,9 @@ IFNAME = "wwan0"
 # After Wi-Fi (networkd gives it 1024), so 4G carries the traffic only without Wi-Fi.
 ROUTE_METRIC = "2048"
 PROFILE = Path("/etc/gemini/modem.json")
+# Set by hand, for every SIM; the file is there only when something was set.
+OPTIONS = Path("/etc/gemini/modem-options.json")
+DEFAULT_ERAT = "3,4"
 LOCK = Path("/run/gemini-modem.lock")
 WANT = Path("/run/gemini-modem.want")
 STATE = Path("/run/gemini/mobile-data.json")
@@ -399,6 +402,32 @@ def signal_bars(at: WwanAT) -> int | None:
     return next((bars for bars, least in ((5, -98), (4, -108), (3, -118), (2, -128)) if rsrp >= least), 1)
 
 
+def is_erat(value) -> bool:
+    return isinstance(value, str) and re.fullmatch(r"[0-9]+(,[0-9]+)*", value) is not None
+
+
+def load_options() -> dict:
+    """What OPTIONS says. A mistake in it is told, but does not stop mobile data."""
+    try:
+        options = json.loads(OPTIONS.read_bytes())
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        options = None
+    if isinstance(options, dict) and is_erat(options.get("erat", DEFAULT_ERAT)):
+        return options
+    complain(f"{OPTIONS} is not valid; using the network mode {DEFAULT_ERAT}")
+    return {}
+
+
+def erat_from_before(data: dict, key: str, apn: str) -> str | None:
+    """A network mode saved with the SIM's settings, where it was kept before OPTIONS."""
+    legacy = data.get("legacy", {})
+    saved = modem_store.recall(data, key) or (legacy if legacy.get("apn") == apn else {})
+    erat = saved.get("erat")
+    return erat if is_erat(erat) and erat != DEFAULT_ERAT and not OPTIONS.exists() else None
+
+
 def attach(at: WwanAT, profile: dict, erat: str, timeout: float,
            progress=print, stop_check=None) -> dict:
     """Connect with PROFILE, after start_sim()."""
@@ -409,7 +438,7 @@ def attach(at: WwanAT, profile: dict, erat: str, timeout: float,
         raise ModemError("auth must be 0 (none), 1 (PAP) or 2 (CHAP)")
     if not profile["apn"]:
         raise ModemError("apn must not be empty")
-    if not re.fullmatch(r"\d+(,\d+)*", erat):
+    if not is_erat(erat):
         raise ModemError("erat must be numbers with commas")
 
     at.require("AT+CEREG=3")
@@ -474,11 +503,12 @@ def read_state() -> dict:
         return {}
 
 
-def save_settings(data: dict) -> None:
+def save_settings(data: dict, path: Path | None = None, mode: int = 0o600) -> None:
+    path = path or PROFILE
     try:
-        modem_store.save(PROFILE, data)
+        modem_store.save(path, data, mode)
     except OSError as error:
-        raise modem_store.StoreError(f"cannot write {PROFILE}: {error.strerror}") from None
+        raise modem_store.StoreError(f"cannot write {path}: {error.strerror}") from None
 
 
 class Lock:
@@ -580,8 +610,10 @@ def connect_sim(request: dict | None = None, timeout: float = 90.0, erat: str | 
                 progress=print, stop_check=None) -> dict:
     """Read the SIM and connect it, with REQUEST or with what is known. Under the lock.
 
-    REQUEST has the settings, and in "sim" the SIM they were chosen for, or None for any."""
+    REQUEST has the settings, and in "sim" the SIM they were chosen for, or None for any.
+    ERAT is kept in OPTIONS once it has worked."""
     data = modem_store.load(PROFILE)
+    options = load_options()
     carriers = Carriers.load(CARRIERS)
     at = open_port()
     apn, bars = "", None
@@ -609,16 +641,19 @@ def connect_sim(request: dict | None = None, timeout: float = 90.0, erat: str | 
             write_state("choose", name_of(sim))
             return to_choose(key, sim, candidates)
         apn = settings["apn"]
-        erat = erat or settings.get("erat", "3,4")
+        erat = erat or erat_from_before(data, key, apn)
+        mode = erat or options.get("erat", DEFAULT_ERAT)
         write_state("connecting", settings["label"])
         try:
-            auth = attach_either(at, sim, settings, erat, timeout, progress, stop_check)
+            auth = attach_either(at, sim, settings, mode, timeout, progress, stop_check)
         except NoRegistration:
             bars = signal_bars(at)
             raise
         write_state("connected", settings["label"], signal_bars(at))
-        modem_store.remember(data, key, settings | {"auth": auth}, erat)
+        modem_store.remember(data, key, settings | {"auth": auth})
         try:
+            if erat:
+                save_settings(options | {"erat": erat}, OPTIONS, 0o644)
             save_settings(data)
         except modem_store.StoreError as error:
             progress(f"connected, but the settings were not saved: {error}")
@@ -671,13 +706,13 @@ def switch(action) -> dict:
         return {"result": "failed", "reason": "modem", "apn": "", "bars": None}
 
 
-def switch_on(progress=quiet, timeout: float = 90.0) -> dict:
+def switch_on(progress=quiet, timeout: float = 90.0, erat: str | None = None) -> dict:
     def action():
         data = modem_store.load(PROFILE)
         last = modem_store.recall(data, data["last"])
-        if data["auto"] and last and is_connected() and read_state().get("state") == "connected":
+        if not erat and data["auto"] and last and is_connected() and read_state().get("state") == "connected":
             return {"result": "connected", "operator": last["label"], "apn": last["apn"]}
-        return connect_sim(timeout=timeout, progress=progress, stop_check=wanted)
+        return connect_sim(None, timeout, erat, progress, wanted)
     return switch(action)
 
 
@@ -784,8 +819,10 @@ def print_result(result: dict) -> int:
 
 def cmd_connect(args: argparse.Namespace) -> int:
     require_root()
+    if args.erat is not None and not is_erat(args.erat):
+        raise ModemError("--erat must be numbers with commas")
     if args.apn is None:
-        result = switch_on(print, args.timeout)
+        result = switch_on(print, args.timeout, args.erat)
     else:
         password = args.password
         if args.password_stdin:
@@ -826,6 +863,7 @@ def cmd_status(args: argparse.Namespace) -> int:
             print(f"settings from before, for no SIM yet: apn={data['legacy']['apn']}")
     except modem_store.StoreError as error:
         print(f"settings: {error}")
+    print(f"network mode (ERAT): {load_options().get('erat', DEFAULT_ERAT)}")
     print(f"port: {AT_PORT} present={'yes' if os.path.exists(AT_PORT) else 'no'}")
     if os.geteuid() != 0:
         if os.path.exists(AT_PORT):
@@ -1095,7 +1133,8 @@ def main(argv: list[str] | None = None) -> int:
     p_connect.add_argument("--password", default="")
     p_connect.add_argument("--password-stdin", action="store_true",
                            help="read the password from the first line of standard input")
-    p_connect.add_argument("--erat", help="AT+ERAT value (default 3,4: LTE only/prefer)")
+    p_connect.add_argument("--erat",
+                           help="network mode (AT+ERAT), kept for every SIM (3,4 if never set: LTE only/prefer)")
     p_connect.add_argument("--timeout", type=float, default=90.0,
                            help="seconds to wait for CEREG/CGATT attachment")
 

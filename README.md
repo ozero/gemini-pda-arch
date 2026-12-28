@@ -123,7 +123,20 @@ sudo gemini modem disconnect
 ```
 
 `sudo gemini modem status` shows the saved settings (without logins), the modem's state, and the `wwan0` address,
-route and DNS. The settings are in `/etc/gemini/modem.json` (root only). Wi-Fi is preferred while both are on.
+route and DNS. The settings are in `/etc/gemini/modem.json` (root only).
+
+The network mode (the modem's `AT+ERAT`) is `3,4` unless you set another one, which then holds for every SIM and
+every connection:
+
+```
+sudo gemini modem connect --erat 3,4
+```
+
+It connects again with that value and, if that works, keeps it in `/etc/gemini/modem-options.json`. You can also
+write that file yourself, as `{"erat": "3,4"}`, and switch mobile data off and on. Delete it to go back to the
+default. If the file has a mistake, the default is used, and `gemini modem status` says so.
+
+Wi-Fi is preferred while both are on.
 The list of connections comes from LineageOS and Android (Apache-2.0) and is updated by hand with
 `card/update-carriers.py`; only Rakuten Mobile and IIJmio were tried on a Gemini. Voice, SMS, eSIM, CDMA and SIM
 PIN are not supported, and deep modem suspend is not productized: while the modem is active, suspend uses s2idle.

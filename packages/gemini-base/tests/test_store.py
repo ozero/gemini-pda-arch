@@ -57,14 +57,14 @@ class Store(unittest.TestCase):
     def test_remember_ends_the_legacy_settings(self):
         self.write(V1)
         data = load(self.p)
-        remember(data, sim_key(data, SIM_A), RAKUTEN, "3,4")
+        remember(data, sim_key(data, SIM_A), RAKUTEN)
         self.assertNotIn("legacy", data)
         self.assertIsNone(take_legacy(data, [RAKUTEN]))
 
     def test_another_sim_does_not_end_unrelated_legacy_settings(self):
         self.write(V1)
         data = load(self.p)
-        remember(data, sim_key(data, SIM_A), IIJ, "3,4")
+        remember(data, sim_key(data, SIM_A), IIJ)
         self.assertEqual(data["legacy"]["apn"], "rakuten.jp")
 
     def test_damaged_file_is_not_replaced(self):
@@ -83,21 +83,21 @@ class Store(unittest.TestCase):
     def test_two_sims(self):
         data = load(self.p)
         a, b = sim_key(data, SIM_A), sim_key(data, SIM_B)
-        remember(data, a, RAKUTEN, "3,4")
+        remember(data, a, RAKUTEN)
         save(self.p, data)
         data = load(self.p)
         self.assertEqual(sim_key(data, SIM_A), a)
         self.assertEqual(recall(data, a)["apn"], "rakuten.jp")
-        self.assertEqual(recall(data, a)["erat"], "3,4")
+        self.assertNotIn("erat", recall(data, a))
         self.assertIsNone(recall(data, b))
         self.assertEqual(last_label(data), "Rakuten")
-        remember(data, b, IIJ, "3,4")
+        remember(data, b, IIJ)
         self.assertEqual(last_label(data), "IIJmio (type D)")
 
     def test_forget(self):
         data = load(self.p)
         key = sim_key(data, SIM_A)
-        remember(data, key, RAKUTEN, "3,4")
+        remember(data, key, RAKUTEN)
         self.assertTrue(forget(data, key))
         self.assertFalse(forget(data, key))
         self.assertIsNone(recall(data, key))
@@ -105,7 +105,7 @@ class Store(unittest.TestCase):
 
     def test_file_is_private_and_without_the_iccid(self):
         data = load(self.p)
-        remember(data, sim_key(data, SIM_A), RAKUTEN, "3,4")
+        remember(data, sim_key(data, SIM_A), RAKUTEN)
         save(self.p, data)
         self.assertEqual(self.p.stat().st_mode & 0o777, 0o600)
         text = self.p.read_text()
