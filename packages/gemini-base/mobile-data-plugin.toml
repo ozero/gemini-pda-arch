@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Mobile data in Noctalia's bar: whether it is on, and how strong the signal is. A click opens
+# the page to switch it or change its connection (gemini modem setup).
+id = "gemini/mobile-data"
+name = "Mobile data"
+version = "1.0.0"
+# runAsync with an argument list needs level 24.
+plugin_api = 24
+author = "gemini"
+license = "MIT"
+dependencies = []
+tags = ["mobile", "modem", "network"]
+icon = "antenna-bars-5"
+description = "Show and switch the Gemini PDA's mobile data."
+
+[[widget]]
+id = "indicator"
+entry = "indicator.luau"

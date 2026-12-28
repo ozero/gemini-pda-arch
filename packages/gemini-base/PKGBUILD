@@ -4,11 +4,11 @@
 # the MD1 calibration loader here, so each file has one copy in the repository.
 pkgname=gemini-base
 pkgver=98
-pkgrel=1.1
+pkgrel=1.2
 pkgdesc='Gemini PDA boot-time setup: modules, audio, display, Wi-Fi country, first boot, Umbriel and Noctalia session'
 arch=('aarch64')
 url='https://github.com/ixoo/gemini-pda-arch'
-license=('MIT' 'custom:xkeyboard-config')
+license=('MIT' 'Apache-2.0' 'custom:xkeyboard-config')
 # The Gemini keyboard layouts: Gemian's fork of xkeyboard-config at its last release
 # snapshot, under xkeyboard-config's permissive licence. Fetched pinned, never kept in
 # this repository.
@@ -46,7 +46,8 @@ optdepends=('perf: profiling' 'trace-cmd: tracing' 'powertop: what wakes the CPU
 # The owner's sudo policy is theirs: an edited 10-gemini-wheel stays, and an upgrade puts the
 # package's copy beside it as .pacnew (owner's NOPASSWD was replaced by gemini-base 40 and 42).
 backup=('etc/iwd/main.conf' 'etc/vconsole.conf' 'etc/geoclue/conf.d/95-gemini.conf'
-        'etc/sudoers.d/10-gemini-wheel' 'etc/sudoers.d/20-gemini-cpus-dark' 'etc/gemini/battery-guard.conf'
+        'etc/sudoers.d/10-gemini-wheel' 'etc/sudoers.d/20-gemini-cpus-dark' 'etc/sudoers.d/21-gemini-modem'
+        'etc/gemini/battery-guard.conf'
         'etc/UPower/UPower.conf.d/50-gemini.conf' 'etc/mpv/mpv.conf')
 conflicts=('power-profiles-daemon' 'tuned-ppd')
 options=('!debug' '!strip')
@@ -66,7 +67,8 @@ source=(gemini-modules.service modules-load.conf gemini-audio.service audio-star
         gemini-modem-calibration gemini-modem-calibration.service
         md1-fs-register.py
         mt6797-modem.py modem-connect modem-disconnect modem-status gemini-modem.service
-        gemini-modem-sleep
+        gemini-modem-sleep modem_carriers.py modem_store.py carriers.json carrier-hints.json carriers.LICENSE
+        modem-switch modem-setup sudoers-modem mobile-data-plugin.toml mobile-data-indicator.luau
         cpu-profile power-profiles.c gemini-power-profiles.service power-profiles.dbus-service
         power-profiles.dbus-policy vconsole-setup.service upower-order.conf gemini-big-cores.service
         wifi-power-save wifi-power-save.rules qutebrowser qt-location.c gemini.gpg gemini-trusted
@@ -76,6 +78,7 @@ source=(gemini-modules.service modules-load.conf gemini-audio.service audio-star
         "xkeyboard-config-COPYING::https://raw.githubusercontent.com/gemian/xkeyboard-config/${_xkbrev}/COPYING"
         "ckbcomp-${_csver}::https://salsa.debian.org/installer-team/console-setup/-/raw/debian/${_csver}/Keyboard/ckbcomp")
 sha256sums=(SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
+            SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
             SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
             SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
             SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP SKIP
@@ -142,6 +145,7 @@ package() {
     install -dm750 "$pkgdir/etc/sudoers.d"
     install -m440 sudoers "$pkgdir/etc/sudoers.d/10-gemini-wheel"
     install -m440 sudoers-cpus-dark "$pkgdir/etc/sudoers.d/20-gemini-cpus-dark"
+    install -m440 sudoers-modem "$pkgdir/etc/sudoers.d/21-gemini-modem"
     install -Dm644 umbriel.toml "$pkgdir/etc/xdg/umbriel/config.toml"
     # Noctalia reads only the user's config directory, so the default reaches each user
     # through useradd -m at first boot.
@@ -162,7 +166,13 @@ package() {
         "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/gemini-modem-calibration.service"
     # The Gemini 4G modem connection helper and its boot reconnection daemon.
     install -Dm755 mt6797-modem.py "$pkgdir/usr/lib/gemini/mt6797-modem.py"
-    install -Dm755 -t "$pkgdir/usr/lib/gemini/cmd" modem-connect modem-disconnect modem-status
+    install -Dm755 -t "$pkgdir/usr/lib/gemini/cmd" modem-connect modem-disconnect modem-status modem-setup
+    install -Dm644 -t "$pkgdir/usr/lib/gemini" modem_carriers.py modem_store.py carriers.json carrier-hints.json
+    install -Dm755 modem-switch "$pkgdir/usr/lib/gemini/modem-switch"
+    install -Dm644 carriers.LICENSE "$pkgdir/usr/share/licenses/$pkgname/carriers.LICENSE"
+    # Its icon in the bar.
+    install -Dm644 mobile-data-plugin.toml "$pkgdir/usr/share/noctalia/plugins/mobile-data/plugin.toml"
+    install -Dm644 mobile-data-indicator.luau "$pkgdir/usr/share/noctalia/plugins/mobile-data/indicator.luau"
     install -Dm644 gemini-modem.service "$pkgdir/usr/lib/systemd/system/gemini-modem.service"
     ln -s ../gemini-modem.service \
         "$pkgdir/usr/lib/systemd/system/multi-user.target.wants/gemini-modem.service"

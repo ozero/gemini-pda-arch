@@ -24,7 +24,8 @@ font_scale = 1.3
 # the same panel"): the network, bluetooth, volume and battery icons open it.
 start  = ["clock", "workspaces"]
 center = []
-end    = ["network", "bluetooth", "volume", "battery"]
+# Mobile data first (gemini-base's plugin); its icon hides itself on a Gemini without a modem.
+end    = ["gemini/mobile-data:indicator", "network", "bluetooth", "volume", "battery"]
 
 [widget.clock]
 vertical_format = "{:%H\n%M}"
@@ -46,6 +47,9 @@ warning_threshold = 20
 # with bluetooth.service stopped there is no adapter on D-Bus, and the widget hides itself.
 [widget.network]
 show_label = false
+scale = 1.6
+
+[widget."gemini/mobile-data:indicator"]
 scale = 1.6
 
 [widget.bluetooth]
@@ -94,7 +98,7 @@ battery_plugged = "/usr/lib/gemini/idle-timeout"
 # listed. The Home tab shows six tiles: the defaults without the power-profile tile, since
 # the Power tab has that control, and with GPS after Bluetooth.
 [plugins]
-enabled = ["gemini/gnss"]
+enabled = ["gemini/gnss", "gemini/mobile-data"]
 
 [[plugins.source]]
 name = "official"

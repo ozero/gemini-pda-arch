@@ -106,18 +106,27 @@ this unit's own stock `nvdata`, `protect1` and `protect2` partitions read-only, 
 calibration in RAM and starts the modem once; nothing needs to be copied from Gemian or uploaded. Wi-Fi-only
 Geminis run the same image with the modem left off.
 
-Configure the APN and connect from a terminal:
+**Mobile data** has an icon in the bar: the signal, or crossed out when it is off. Tap it to switch mobile data
+on or off, or to change its connection; `gemini modem setup` opens the same page in any terminal.
+
+Each time it goes on, the SIM is read again. A SIM that worked before gets its own settings back, and a SIM
+with only one possible connection is connected at once. For the others, choose your plan from the list, or enter
+the APN by hand. Nothing is ever tried with the settings of another SIM. After putting in another SIM, restart
+the Gemini. Off switches the radio off as well, and stays off after a restart.
+
+From a terminal or a script:
 
 ```
-sudo gemini modem connect --apn rakuten.jp
-sudo gemini modem connect --apn iijmio.jp --auth 2 --user mio@iij --pass iij
+sudo gemini modem connect
+printf '%s\n' PASSWORD | sudo gemini modem connect --apn APN --auth 3 --user USER --password-stdin
+sudo gemini modem disconnect
 ```
 
-`gemini modem status` shows the profile (password hidden), modem state, `wwan0` address, route and DNS.
-`gemini modem disconnect` disconnects and turns automatic reconnection off; `gemini modem connect` without
-`--apn` reconnects the saved profile. The saved profile is `/etc/gemini/modem.json` (root only, mode
-0600), and the connection is restored at boot when enabled. Voice, SMS, eSIM, CDMA and SIM PIN are not
-supported, and deep modem suspend is not productized: while the modem is active, suspend uses s2idle.
+`sudo gemini modem status` shows the saved settings (without logins), the modem's state, and the `wwan0` address,
+route and DNS. The settings are in `/etc/gemini/modem.json` (root only). Wi-Fi is preferred while both are on.
+The list of connections comes from LineageOS and Android (Apache-2.0) and is updated by hand with
+`card/update-carriers.py`; only Rakuten Mobile and IIJmio were tried on a Gemini. Voice, SMS, eSIM, CDMA and SIM
+PIN are not supported, and deep modem suspend is not productized: while the modem is active, suspend uses s2idle.
 Fresh-install validation on a Gemini 4G is still in progress.
 
 **The Gemini's own commands** are under one name, `gemini`. `gemini help` lists them, and `gemini help --json`

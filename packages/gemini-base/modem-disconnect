@@ -1,5 +1,5 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# gemini-summary: Disconnect the Gemini 4G modem and turn automatic reconnect off
+# gemini-summary: Switch mobile data off, radio included, also after a restart
 # gemini-usage: sudo gemini modem disconnect
 exec python3 /usr/lib/gemini/mt6797-modem.py disconnect "$@"

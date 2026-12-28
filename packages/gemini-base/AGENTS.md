@@ -11,8 +11,9 @@ for the user's own instructions (see the end).
 - The screen is 2160×1080, shown as a 960×480 desktop. Keep output short and narrow.
 - The keyboard has no F-keys, and no plain `- = / ;` keys: they are on the Fn layer. Desktop shortcuts are
   Ctrl+Alt plus one key; `Ctrl+Alt+I` shows them all.
-- Wi-Fi and Bluetooth only: no calls, SMS or mobile data. The network may be absent; check before relying on
-  it, and say so rather than retrying in a loop.
+- Wi-Fi and Bluetooth, and mobile data on the 4G model (`gemini modem status`; `gemini modem setup` for the user);
+  no calls or SMS. The network may be absent, or paid for by volume; check before relying on it, and say so rather
+  than retrying in a loop.
 - What works and what doesn't, with its limits:
   https://github.com/ixoo/gemini-pda-mainline/blob/main/docs/HARDWARE_SUPPORT.md
 
