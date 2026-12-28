@@ -757,7 +757,7 @@ def switch_forget() -> dict:
 
 
 FAILURE_TEXT = {
-    "no-sim": "no SIM found; if you just put it in, restart the Gemini",
+    "no-sim": "no SIM found; put it in, then try again",
     "pin": "this SIM asks for a PIN, which is not supported",
     "no-signal": "no connection; out of reach, or the wrong APN",
     "modem": "the modem does not answer; restart the Gemini",
@@ -891,6 +891,7 @@ class Memory:
     started: float | None = None
     port_seen: bool = False
     radio_checked: bool = False
+    off_failure_told: bool = False
     bars_at: float = 0.0
     misses: int = 0
     # The last failure: the times of the state file and the settings then, to see whether
@@ -959,7 +960,7 @@ def daemon_step(memory: Memory, stop_check=lambda: False) -> float | None:
             try:
                 return with_modem(memory, now, stop_check)
             except FAILURES as error:
-                if read_state().get("reason") != "config":  # said once
+                if read_state().get("reason") != "config" and not getattr(error, "told", False):  # said once
                     log(f"failed: {error}")
                 failed(error)
                 memory.failed()
@@ -973,16 +974,20 @@ def with_modem(memory: Memory, now: float, stop_check) -> float:
     data = modem_store.load(PROFILE)
     if not data["auto"]:
         if not memory.radio_checked:
-            at = open_port()
             try:
-                if not re.search(r"\+CFUN:\s*0", at.require("AT+CFUN?")):
-                    radio_off(at)
-            finally:
-                at.close()
+                at = open_port()
+                try:
+                    if not re.search(r"\+CFUN:\s*0", at.require("AT+CFUN?")):
+                        radio_off(at)
+                finally:
+                    at.close()
+            except FAILURES as error:
+                error.told, memory.off_failure_told = memory.off_failure_told, True
+                raise
             write_state("off", modem_store.last_label(data))
-            memory.radio_checked = True
+            memory.radio_checked, memory.off_failure_told = True, False
         return 10
-    memory.radio_checked = False
+    memory.radio_checked = memory.off_failure_told = False
     if is_connected():
         if now >= memory.bars_at:
             memory.bars_at = now + 30

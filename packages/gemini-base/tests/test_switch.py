@@ -473,6 +473,28 @@ class Daemon(Case):
         self.assertEqual((self.at.log, self.at.radio), (["AT+CFUN?", "AT+CFUN=0"], False))
         self.assertEqual(self.state()["state"], "off")
 
+    def test_a_dead_modem_is_logged_once_while_off(self):
+        m.PROFILE.write_text(json.dumps(V1 | {"auto": False}))
+        answer, broken = self.at.answer, [True]
+        self.at.answer = lambda cmd: (False, "ERROR") if broken[0] else answer(cmd)
+        self.step(6)
+        self.assertEqual(self.output.getvalue().count("failed:"), 1)
+        broken[0] = False
+        self.step()
+        self.assertEqual(self.state()["state"], "off")
+        broken[0] = True
+        self.memory.radio_checked = False
+        self.step(3)
+        self.assertEqual(self.output.getvalue().count("failed:"), 2)
+
+    def test_a_dead_modem_is_logged_at_every_try_while_on(self):
+        m.PROFILE.write_text(json.dumps(V1))
+        self.at.answer = lambda cmd: (False, "ERROR")
+        self.step()
+        self.clock.now += 61
+        self.step()
+        self.assertEqual(self.output.getvalue().count("failed:"), 2)
+
     def test_first_start_without_settings_is_off(self):
         self.step(2)
         self.assertEqual(self.state()["state"], "off")
@@ -558,6 +580,11 @@ class CommandLine(Case):
     def test_connect_without_one(self):
         self.assertEqual(self.connect(), 0)
         self.assertIn("connected: Rakuten, apn=rakuten.jp", self.output.getvalue())
+
+    def test_no_sim_asks_for_no_restart(self):
+        self.off(None)
+        self.assertEqual(self.connect(), 1)
+        self.assertNotIn("restart", self.output.getvalue())
 
     def test_connect_names_the_choices(self):
         self.off(IIJ_D)
