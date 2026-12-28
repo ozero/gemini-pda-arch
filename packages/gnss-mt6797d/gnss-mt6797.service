@@ -17,7 +17,7 @@ ExecStart=/usr/bin/gnss-mt6797d --assist=${GNSS_ASSIST}
 ExecStartPost=-/bin/sh -c 'i=0; while [ ! -e /run/gnss-mt6797/nmea ] && [ $$i -lt 50 ]; do sleep 0.2; i=$$((i + 1)); done; [ -S /run/gpsd.sock ] && /usr/bin/gpsdctl add /run/gnss-mt6797/nmea'
 ExecStopPost=-/bin/sh -c '[ -S /run/gpsd.sock ] && /usr/bin/gpsdctl remove /run/gnss-mt6797/nmea'
 RuntimeDirectory=gnss-mt6797
-# The orbits it keeps between runs.
+# The orbits it keeps between runs, and the last place in whole degrees (about 100 km).
 StateDirectory=gnss-mt6797
 # The DSP sometimes stops reporting; the daemon then exits with an error. The cause is not known.
 Restart=on-failure

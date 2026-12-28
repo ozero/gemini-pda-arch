@@ -86,7 +86,7 @@ tty.setraw(dev)
 tty.setraw(fake)
 link = os.path.join(os.environ.get("TMPDIR", "/tmp"), "gnss-test-nmea-%d" % os.getpid())
 proc = subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "gnss-mt6797d"), "--device", os.ttyname(dev),
-                         "--link", link, "--socket", link + ".sock", "--orbits", link + ".orbits"],
+                         "--link", link, "--socket", link + ".sock", "--orbits", link + ".orbits", "--place", ""],
                         stdout=subprocess.PIPE, text=True,
                         env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
 for _ in range(50):
