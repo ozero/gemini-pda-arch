@@ -97,11 +97,13 @@ radius = 3
 "Ctrl+Alt+V" = { action = "window-toggle-floating", repeat = false }
 
 # Fn plus a letter, as printed on the keys: Q W E media, T mute, C V volume, B N
-# brightness, R Print (Umbriel matches the Fn modifier as Mod5).
+# brightness, R Print; on the Japanese keyboard S is play and T mutes the microphone
+# (Umbriel matches the Fn modifier as Mod5).
 "Mod5+XF86AudioPlay" = { action = "spawn noctalia msg media toggle", allow_when_locked = true, repeat = false }
 "Mod5+XF86AudioPrev" = { action = "spawn noctalia msg media previous", allow_when_locked = true }
 "Mod5+XF86AudioNext" = { action = "spawn noctalia msg media next", allow_when_locked = true }
 "Mod5+XF86AudioMute" = { action = "spawn noctalia msg volume-mute", allow_when_locked = true, repeat = false }
+"Mod5+XF86AudioMicMute" = { action = "spawn noctalia msg mic-mute", allow_when_locked = true, repeat = false }
 "Mod5+XF86AudioLowerVolume" = { action = "spawn noctalia msg volume-down", allow_when_locked = true }
 "Mod5+XF86AudioRaiseVolume" = { action = "spawn noctalia msg volume-up", allow_when_locked = true }
 "Mod5+XF86MonBrightnessDown" = { action = "spawn noctalia msg brightness-down", allow_when_locked = true }
