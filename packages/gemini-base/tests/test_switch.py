@@ -40,10 +40,11 @@ class Case(unittest.TestCase):
             self.addCleanup(patch.stop)
         (self.dir / "port").touch()
         self.at = FakeAT([RAKUTEN])
-        redirect = contextlib.redirect_stdout(self.output)
-        redirect.__enter__()
         self.addCleanup(self.check_no_secrets)
-        self.addCleanup(redirect.__exit__, None, None, None)
+        for redirect in (contextlib.redirect_stdout, contextlib.redirect_stderr):
+            context = redirect(self.output)
+            context.__enter__()
+            self.addCleanup(context.__exit__, None, None, None)
 
     def teardown(self):
         self.at.log.append("teardown")
@@ -118,6 +119,16 @@ class On(Case):
         self.off(IIJ_A)
         self.assertEqual(m.switch_on()["result"], "choose")
         self.assertEqual(self.config()["legacy"]["apn"], "rakuten.jp")
+
+    def test_the_last_sims_name_is_not_shown_for_a_new_one(self):
+        m.switch_on()
+        m.switch_off()
+        self.off(IIJ_D)
+        shown = []
+        real = m.write_state
+        with mock.patch.object(m, "write_state", lambda *a, **k: (shown.append(a), real(*a, **k))):
+            m.switch_on()
+        self.assertNotIn("Rakuten", [word for args in shown for word in args])
 
     def test_group_on_the_sim_decides(self):
         self.off(POVO)

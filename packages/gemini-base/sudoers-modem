@@ -1,0 +1,4 @@
+# SPDX-License-Identifier: MIT
+# The mobile data page (gemini modem setup) runs these from the user's session. The settings
+# for "use" come on standard input, where modem-switch checks them.
+%wheel ALL=(root) NOPASSWD: /usr/lib/gemini/modem-switch on, /usr/lib/gemini/modem-switch use, /usr/lib/gemini/modem-switch off, /usr/lib/gemini/modem-switch list, /usr/lib/gemini/modem-switch forget

@@ -1,0 +1,18 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Mobile data for the desktop user, without a password (sudoers-modem): one word, nothing else.
+# Prints one line of JSON; see switch_on() and the others in mt6797-modem.py.
+#   on      read the SIM and connect it, or name the connections to choose from
+#   use     connect with the settings given as JSON on standard input
+#   off     disconnect and stop the radio
+#   list    name the connections there are for this SIM
+#   forget  forget the settings of the SIM used last
+[ "$#" -eq 1 ] || set -- ''
+case $1 in
+on | use | off | list | forget) ;;
+*)
+	echo 'usage: modem-switch on|use|off|list|forget' >&2
+	exit 2
+	;;
+esac
+exec /usr/bin/python3 -E -s -B /usr/lib/gemini/mt6797-modem.py switch "$1"

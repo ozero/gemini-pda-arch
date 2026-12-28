@@ -583,7 +583,7 @@ def connect_sim(request: dict | None = None, timeout: float = 90.0, erat: str | 
         if not data["auto"] or "new" in data:
             data["auto"] = True
             save_settings(data)
-        write_state("connecting", modem_store.last_label(data))
+        write_state("connecting")
         # What an earlier connection left would look like this one.
         teardown_interface()
         start_sim(at, stop_check)
@@ -1006,7 +1006,56 @@ def daemon(_args: argparse.Namespace) -> int:
     return 0
 
 
-def main() -> int:
+class BadRequest(Exception):
+    pass
+
+
+def parse_request(raw: bytes) -> dict:
+    """The settings from the setup page. They come from the user and go into AT commands."""
+    try:
+        data = json.loads(raw) if len(raw) <= 4096 else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict):
+        raise BadRequest("not a JSON object of up to 4096 bytes")
+    for key in ("sim", "label", "apn", "user", "password"):
+        value = data.get(key)
+        if not isinstance(value, str) or len(value) > 100 or not value.isprintable():
+            raise BadRequest(f"{key} must be up to 100 printable characters")
+        if key != "label" and (not value.isascii() or '"' in value):
+            raise BadRequest(f"{key} must be ASCII without quotes")
+    if not re.fullmatch(r"[0-9a-f]{32}", data["sim"]):
+        raise BadRequest("sim must come from an earlier answer")
+    if not data["apn"].strip():
+        raise BadRequest("apn must not be empty")
+    if type(data.get("auth")) is not int or data["auth"] not in (0, 1, 2, 3):
+        raise BadRequest("auth must be 0, 1, 2 or 3")
+    return {key: data[key] for key in ("sim", *modem_store.FIELDS)}
+
+
+def cmd_switch(args: argparse.Namespace) -> int:
+    """What modem-switch runs: the answer is one line of JSON, also when it did not work."""
+    require_root()
+    if args.word == "use":
+        try:
+            request = parse_request(sys.stdin.buffer.read(4097))
+        except BadRequest as error:
+            print(f"error: {error}", file=sys.stderr)
+            return 2
+        result = switch_use(request)
+    else:
+        result = {"on": switch_on, "off": switch_off, "list": switch_list, "forget": switch_forget}[args.word]()
+    if args.word in ("on", "use"):
+        enable_daemon()
+    try:
+        print(json.dumps(result), flush=True)
+    except BrokenPipeError:
+        # The window was closed meanwhile. Python would complain about it again at the end.
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="command", required=True)
 
@@ -1026,12 +1075,16 @@ def main() -> int:
     sub.add_parser("status", help="show settings, modem and interface status")
     sub.add_parser("daemon", help="connect at boot and reconnect")
 
-    args = parser.parse_args()
+    p_switch = sub.add_parser("switch", help="for modem-switch")
+    p_switch.add_argument("word", choices=("on", "use", "off", "list", "forget"))
+
+    args = parser.parse_args(argv)
     handlers = {
         "connect": cmd_connect,
         "disconnect": cmd_disconnect,
         "status": cmd_status,
         "daemon": daemon,
+        "switch": cmd_switch,
     }
     try:
         return handlers[args.command](args)
