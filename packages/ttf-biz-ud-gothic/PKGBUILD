@@ -1,0 +1,31 @@
+# SPDX-License-Identifier: MIT
+# Morisawa's BIZ UD Gothic, for Japanese on the Gemini's desktop: BIZ UDPGothic (proportional)
+# and BIZ UDGothic (fixed width). Arch Linux ARM has no package of it, and its Noto CJK is
+# about 300 MB installed. The fonts are the project's release, unchanged.
+pkgname=ttf-biz-ud-gothic
+pkgver=1.051
+pkgrel=1
+pkgdesc='BIZ UD Gothic, a Japanese font made to be easy to read, proportional and fixed width'
+arch=('any')
+url='https://github.com/googlefonts/morisawa-biz-ud-gothic'
+license=('OFL-1.1' 'MIT')
+# For check().
+makedepends=('fontconfig' 'ttf-dejavu')
+source=("BIZUDGothic-${pkgver}.zip::${url}/releases/download/v${pkgver}/BIZUDGothic.zip"
+        64-biz-ud-gothic.conf check-match OFL.txt)
+sha256sums=('30692df621b92df13b88f1360aed1ab6ae50de441bce751a396c6439045cd759' SKIP SKIP SKIP)
+
+check() {
+    mkdir -p fonts
+    ln -sf ../BIZUD{,P}Gothic-{Regular,Bold}.ttf fonts/
+    sh check-match 64-biz-ud-gothic.conf fonts /usr/share/fonts/TTF
+}
+
+package() {
+    install -Dm644 -t "$pkgdir/usr/share/fonts/TTF" BIZUD{,P}Gothic-{Regular,Bold}.ttf
+    # pacman's fontconfig hook puts what is in conf.default into /etc/fonts/conf.d.
+    install -Dm644 -t "$pkgdir/usr/share/fontconfig/conf.avail" 64-biz-ud-gothic.conf
+    install -dm755 "$pkgdir/usr/share/fontconfig/conf.default"
+    ln -s ../conf.avail/64-biz-ud-gothic.conf "$pkgdir/usr/share/fontconfig/conf.default/"
+    install -Dm644 OFL.txt "$pkgdir/usr/share/licenses/$pkgname/OFL.txt"
+}

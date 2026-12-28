@@ -19,7 +19,7 @@ FINGERPRINT=68B3537F39A313B3E574D06777193F152BDBE6A6
 URL=http://os.archlinuxarm.org/os/ArchLinuxARM-aarch64-latest.tar.gz
 # In this order: mpv builds against libplacebo, gemini-boot holds linux-gemini, and gemini-base
 # depends on the rest.
-ALL=(umbriel noctalia libplacebo mpv libva-v4l2-request libcamera gnss-mt6797d linux-gemini gemini-boot gemini-base)
+ALL=(ttf-biz-ud-gothic umbriel noctalia libplacebo mpv libva-v4l2-request libcamera gnss-mt6797d linux-gemini gemini-boot gemini-base)
 
 [ "$#" -ge 2 ] || { sed -n '5,7p' "$0" >&2; exit 2; }
 [ "$(id -u)" = 0 ] || { echo "build-packages: run as root" >&2; exit 2; }

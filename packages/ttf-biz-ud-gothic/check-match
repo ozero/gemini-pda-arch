@@ -1,0 +1,43 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# That fontconfig picks BIZ UD Gothic for Japanese, and still DejaVu for the rest.
+# usage: check-match RULES FONT_DIR DEJAVU_DIR
+set -eu
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/fonts.conf" <<EOF
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "urn:fontconfig:fonts.dtd">
+<fontconfig>
+  <dir>$(realpath "$2")</dir>
+  <dir>$(realpath "$3")</dir>
+  <cachedir>$tmp/cache</cachedir>
+  <include ignore_missing="yes">/usr/share/fontconfig/conf.avail/45-latin.conf</include>
+  <include ignore_missing="yes">/usr/share/fontconfig/conf.avail/60-latin.conf</include>
+  <include>$(realpath "$1")</include>
+</fontconfig>
+EOF
+# fc-match also asks for the locale's language; this is the Gemini's.
+export FONTCONFIG_FILE="$tmp/fonts.conf" LC_ALL=C.UTF-8
+unset LANGUAGE FC_LANG
+failed=0
+expect() {
+    # Every name of the font, as it has a Japanese one too.
+    found=$(fc-match -f '%{family}' "$1")
+    case ",$found," in
+    *",$2,"*) ;;
+    *) echo "$1: $found, not $2" >&2; failed=1 ;;
+    esac
+}
+# U+3042 is the kana a. A bare - would start the size.
+expect 'sans\-serif:charset=3042' 'BIZ UDPGothic'
+expect serif:charset=3042 'BIZ UDPGothic'
+expect monospace:charset=3042 'BIZ UDGothic'
+expect 'DejaVu Sans Condensed:charset=3042' 'BIZ UDPGothic'
+expect 'DejaVu Sans Mono:charset=3042' 'BIZ UDGothic'
+expect 'sans\-serif:lang=ja' 'BIZ UDPGothic'
+expect monospace:lang=ja 'BIZ UDGothic'
+expect 'sans\-serif' 'DejaVu Sans'
+expect serif 'DejaVu Serif'
+expect monospace 'DejaVu Sans Mono'
+exit $failed

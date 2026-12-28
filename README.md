@@ -193,7 +193,7 @@ openssl pkeyutl -verify -pubin -inkey gemini-mldsa.pub -rawin \
 | Path | What it does |
 | --- | --- |
 | [install/](install) | What runs on the Gemini: the installer, the first start's package step, and the copy of the firmware from Gemian |
-| [packages/](packages) | Arch recipes: `gemini-base` (setup, power, desktop defaults), `linux-gemini` (the kernel, and its headers), `gemini-boot` (the boot image, which holds that kernel, and its writer), the GNSS daemon, the VA-API video driver, and patched Umbriel, Noctalia, libcamera, libplacebo and mpv |
+| [packages/](packages) | Arch recipes: `gemini-base` (setup, power, desktop defaults), `linux-gemini` (the kernel, and its headers), `gemini-boot` (the boot image, which holds that kernel, and its writer), the GNSS daemon, the VA-API video driver, a Japanese font, and patched Umbriel, Noctalia, libcamera, libplacebo and mpv |
 | [card/](card) | Builds, signs and publishes the packages and the pacman repository; also a script that takes the firmware from Planet Computers' own download |
 | [image/](image) | Builds the boot image: a kernel, a device tree and a small system in memory that starts the card |
 | [image/release/](image/release) | The public version of that small system, from Alpine Linux packages |
