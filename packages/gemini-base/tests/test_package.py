@@ -10,7 +10,9 @@ from fake_at import BASE
 PKGBUILD = (BASE / "PKGBUILD").read_text()
 LIBRARY = ("modem_carriers.py", "modem_store.py", "carriers.json", "carrier-hints.json")
 FILES = (*LIBRARY, "carriers.LICENSE", "modem-switch", "modem-setup", "sudoers-modem",
-         "mobile-data-plugin.toml", "mobile-data-indicator.luau")
+         "mobile-data-plugin.toml", "mobile-data-indicator.luau",
+         "input-method-plugin.toml", "input-method-indicator.luau", "ime-watch",
+         "fcitx5-config", "fcitx5-profile", "fcitx5-classicui.conf")
 ICON = "gemini/mobile-data:indicator"
 
 
@@ -31,8 +33,8 @@ class Package(unittest.TestCase):
 
     def test_the_bar_has_the_icon(self):
         config = tomllib.loads((BASE / "noctalia.toml").read_text())
-        self.assertEqual(config["bar"]["default"]["end"], [ICON, "network", "bluetooth", "volume", "battery"])
-        self.assertEqual(config["plugins"]["enabled"], ["gemini/gnss", "gemini/mobile-data"])
+        self.assertEqual(config["bar"]["default"]["end"], ["gemini/input-method:indicator", ICON, "network", "bluetooth", "volume", "battery"])
+        self.assertEqual(config["plugins"]["enabled"], ["gemini/gnss", "gemini/mobile-data", "gemini/input-method"])
         self.assertEqual(config["widget"][ICON], {"scale": config["widget"]["network"]["scale"]})
 
     def test_the_plugin_is_what_the_bar_names(self):

@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: MIT
+# The input method in Noctalia's bar: whether Japanese is typed, or letters. A click switches.
+id = "gemini/input-method"
+name = "Input method"
+version = "1.0.0"
+# runAsync with an argument list needs level 24.
+plugin_api = 24
+author = "gemini"
+license = "MIT"
+dependencies = []
+tags = ["input", "keyboard", "japanese"]
+icon = "language-hiragana"
+description = "Show and switch the input method (fcitx5)."
+
+[[widget]]
+id = "indicator"
+entry = "indicator.luau"

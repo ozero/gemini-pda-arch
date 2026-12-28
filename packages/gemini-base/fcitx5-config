@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# fcitx5's defaults on the Gemini; ~/.config/fcitx5/config replaces them. The keys that switch
+# stay fcitx5's own: Zenkaku_Hankaku (Fn+Q on the Japanese keyboard) and Ctrl+Space.
+
+[Behavior]
+# One state for all windows, as the bar has one icon.
+ShareInputState=All
