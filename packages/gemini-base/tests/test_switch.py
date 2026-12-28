@@ -327,7 +327,10 @@ class Off(Case):
     def interrupt(self, on):
         trying = threading.Event()
 
+        asked = []
+
         def registers(apn, auth):
+            asked.append(apn)
             trying.set()
             end = time.monotonic() + 5
             while not m.wanted() and time.monotonic() < end:
@@ -352,6 +355,7 @@ class Off(Case):
         self.assertLess(time.monotonic() - begin, 5)
         thread.join(5)
         self.assertEqual(results[0]["reason"], "interrupted")
+        self.assertLessEqual(len(asked), 2)  # one look at the network, not 90 seconds of them
         self.assertNotIn(("failed", "interrupted"), self.written)
         self.assertEqual((self.state()["state"], self.config()["auto"], self.at.radio), ("off", False, False))
 
