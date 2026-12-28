@@ -4,7 +4,8 @@
 # "none" while fcitx5 does not run. One line at the start, and one for each change.
 # It sleeps until D-Bus has a signal: fcitx5 announces a new tray icon when the state changes,
 # and the bus announces fcitx5's own start and end. dbus-monitor's first lines, about itself,
-# give the state at the start.
+# give the state at the start. The second rule can't name the sender: dbus-broker then gives a
+# monitor nothing.
 last=
 tell() {
     [ "$1" = "$last" ] || echo "$1"
@@ -13,12 +14,13 @@ tell() {
 
 dbus-monitor --session \
     "type='signal',interface='org.kde.StatusNotifierItem',member='NewIcon'" \
-    "type='signal',sender='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.fcitx.Fcitx5'" |
+    "type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='org.fcitx.Fcitx5'" |
     {
         while read -r kind _; do
             [ "$kind" = signal ] || continue
-            # Without --auto-start=no, asking would start an fcitx5 the user has ended.
-            case $(busctl --user --auto-start=no --timeout=2 call org.fcitx.Fcitx5 /controller \
+            # Without --auto-start=no, asking would start an fcitx5 the user has ended. It has
+            # its name about 2 s before it answers, and longer while the session starts.
+            case $(busctl --user --auto-start=no --timeout=25 call org.fcitx.Fcitx5 /controller \
                 org.fcitx.Fcitx.Controller1 State 2>/dev/null) in
             'i 2') tell on ;;
             'i 0' | 'i 1') tell off ;;

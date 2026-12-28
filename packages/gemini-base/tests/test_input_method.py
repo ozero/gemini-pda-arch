@@ -61,7 +61,7 @@ class InputMethod(unittest.TestCase):
 
     def test_it_starts_only_where_it_is_installed(self):
         config = tomllib.loads((BASE / "umbriel.toml").read_text())
-        self.assertIn("! command -v fcitx5 >/dev/null || exec fcitx5", config["general"]["autostart"])
+        self.assertIn("! command -v fcitx5 >/dev/null || exec fcitx5 --disable=xcb,xim", config["general"]["autostart"])
 
 
 if __name__ == "__main__":

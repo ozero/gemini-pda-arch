@@ -62,7 +62,8 @@ class ImeWatch(unittest.TestCase):
     def test_asking_does_not_start_it_and_does_not_hang(self):
         self.watch("i 1")
         self.assertIn("--auto-start=no", self.calls[0])
-        self.assertIn("--timeout=2", self.calls[0])
+        # fcitx5 has its name about 2 s before it answers, and longer while the session starts.
+        self.assertIn("--timeout=25", self.calls[0])
 
     def test_it_listens_to_two_signals_only(self):
         self.watch("i 1")
@@ -71,6 +72,9 @@ class ImeWatch(unittest.TestCase):
         self.assertIn("member='NewIcon'", rules[0])
         self.assertIn("member='NameOwnerChanged'", rules[1])
         self.assertIn("arg0='org.fcitx.Fcitx5'", rules[1])
+        # dbus-broker gives a monitor none of the bus's own signals when the rule names the sender.
+        self.assertIn("interface='org.freedesktop.DBus'", rules[1])
+        self.assertNotIn("sender=", rules[1])
 
 
 if __name__ == "__main__":
